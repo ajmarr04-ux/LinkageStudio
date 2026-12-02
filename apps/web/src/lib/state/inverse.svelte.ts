@@ -1,20 +1,33 @@
 import {
+  checkFourBarDefects,
   defaultTargetPlacement,
+  degToRad,
+  dyadPairToFourBar,
   evaluateCatmullRom,
   evaluateMechanismAgainstTarget,
   FOURBAR_PRESETS,
   freehandToSplineControlPoints,
   getMechanismPresetById,
+  pickNearestBurmesterSample,
+  precisionPointsToPoses,
   preprocessTarget,
+  radToDeg,
+  solveBurmester4PointCurve,
+  solveFourBarPose,
   sweepMechanism,
   transformTargetPoints,
+  wrapSignedAngleRad,
   type Bounds2D,
+  type BurmesterCurveResult,
+  type BurmesterCurveSample,
+  type ExactSynthesisDefects,
   type FourBarParams,
   type GroundPivotId,
   type MechanismConfig,
   type MechanismType,
   type PivotConstraint,
   type PlacementFreedom,
+  type PrecisionSynthesisMode,
   type ResampledTarget,
   type SessionConstraints,
   type SessionLoads,
@@ -29,6 +42,8 @@ import {
   boundsToTuple,
   defaultSynthesisConstraints,
   EFFORT_BUDGET_MS,
+  isExactFourBarTarget,
+  runExact5PointSynthesis,
   SynthesisWorkerPool,
   tupleToBounds,
   validateConstraintsAgainstTarget,
@@ -88,6 +103,7 @@ function makeSplineTarget(
   placement?: TargetPlacement,
   existingTiming?: TargetPath['timing'],
   existingPrecision?: TargetPath['precision'],
+  existingPrecisionMode?: PrecisionSynthesisMode,
 ): TargetPath {
   const pts =
     controlPoints.length >= 2 ? evaluateCatmullRom(controlPoints, closed, 16) : [...controlPoints];
@@ -98,7 +114,14 @@ function makeSplineTarget(
     controlPoints: controlPoints.map((p) => [p[0], p[1]]),
     points: pts,
     timing: validTiming,
-    precision: existingPrecision ? existingPrecision.map((p) => ({ point: [p.point[0], p.point[1]], ...(p.theta !== undefined ? { theta: p.theta } : {}) })) : [],
+    precision: existingPrecision
+      ? existingPrecision.map((p) => ({
+          point: [p.point[0], p.point[1]] as Vec2,
+          ...(p.theta !== undefined ? { theta: p.theta } : {}),
+          ...(p.phi !== undefined ? { phi: p.phi } : {}),
+        }))
+      : [],
+    ...(existingPrecisionMode ? { precisionMode: existingPrecisionMode } : {}),
     placement: placement ? { ...placement } : defaultTargetPlacement(),
   };
 }
@@ -130,6 +153,12 @@ class InverseStore {
   showDeviationOverlay = $state<boolean>(true);
   lastError = $state<string | null>(null);
 
+  // Interactive 4-point Burmester curve picking state
+  burmesterCrankSample = $state<BurmesterCurveSample | null>(null);
+  burmesterRockerSample = $state<BurmesterCurveSample | null>(null);
+  burmesterPickTarget = $state<'crank' | 'rocker'>('crank');
+  showBurmesterCurves = $state<boolean>(true);
+
   atlasStatuses = $state<Record<MechanismType, AtlasStatusState>>({
     fourbar: { state: 'idle', count: 0 },
     watt1: { state: 'idle', count: 0 },
@@ -151,6 +180,92 @@ class InverseStore {
   private pool: SynthesisWorkerPool | null = null;
 
   readonly atlasStatus = $derived(this.atlasStatuses.fourbar);
+
+  readonly precisionMode = $derived<PrecisionSynthesisMode>(
+    this.target?.precisionMode ?? 'tolerance',
+  );
+
+  readonly isExactActive = $derived.by<boolean>(() => {
+    if (!this.target) return false;
+    return (
+      this.selectedMechanismTypes.includes('fourbar') &&
+      isExactFourBarTarget('fourbar', this.target)
+    );
+  });
+
+  readonly burmesterCrankCurve = $derived.by<BurmesterCurveResult | null>(() => {
+    const t = this.target;
+    if (!t || !this.showBurmesterCurves) return null;
+    if (t.precisionMode !== 'exact-path' && t.precisionMode !== 'exact-guidance') return null;
+    if (!t.precision || t.precision.length !== 4) return null;
+    const poses = precisionPointsToPoses(t.precision);
+    const pts: [Vec2, Vec2, Vec2, Vec2] = [
+      poses[0]!.point,
+      poses[1]!.point,
+      poses[2]!.point,
+      poses[3]!.point,
+    ];
+    if (t.precisionMode === 'exact-guidance') {
+      const alphas: [number, number, number] = [
+        wrapSignedAngleRad((poses[1]!.phiRad ?? 0) - (poses[0]!.phiRad ?? 0)),
+        wrapSignedAngleRad((poses[2]!.phiRad ?? 0) - (poses[0]!.phiRad ?? 0)),
+        wrapSignedAngleRad((poses[3]!.phiRad ?? 0) - (poses[0]!.phiRad ?? 0)),
+      ];
+      return solveBurmester4PointCurve(pts, alphas, 'alpha', 240);
+    }
+    const betas: [number, number, number] = [
+      wrapSignedAngleRad((poses[1]!.thetaRad ?? 0) - (poses[0]!.thetaRad ?? 0)),
+      wrapSignedAngleRad((poses[2]!.thetaRad ?? 0) - (poses[0]!.thetaRad ?? 0)),
+      wrapSignedAngleRad((poses[3]!.thetaRad ?? 0) - (poses[0]!.thetaRad ?? 0)),
+    ];
+    return solveBurmester4PointCurve(pts, betas, 'beta', 240);
+  });
+
+  readonly burmesterRockerCurve = $derived.by<BurmesterCurveResult | null>(() => {
+    const t = this.target;
+    const crankCurve = this.burmesterCrankCurve;
+    if (!t || !crankCurve || !t.precision || t.precision.length !== 4) return null;
+    if (t.precisionMode === 'exact-guidance') {
+      // In rigid-body guidance both crank and rocker pivots come from the same Burmester curve
+      return crankCurve;
+    }
+    const crankSample = this.burmesterCrankSample ?? crankCurve.samples[0] ?? null;
+    if (!crankSample) return null;
+    const poses = precisionPointsToPoses(t.precision);
+    const pts: [Vec2, Vec2, Vec2, Vec2] = [
+      poses[0]!.point,
+      poses[1]!.point,
+      poses[2]!.point,
+      poses[3]!.point,
+    ];
+    const alphas: [number, number, number] = [
+      crankSample.dyad.alphas[0]!,
+      crankSample.dyad.alphas[1]!,
+      crankSample.dyad.alphas[2]!,
+    ];
+    return solveBurmester4PointCurve(pts, alphas, 'alpha', 240);
+  });
+
+  readonly burmesterPreview = $derived.by<{
+    params: FourBarParams;
+    defects: ExactSynthesisDefects;
+  } | null>(() => {
+    const t = this.target;
+    if (!t || !t.precision || t.precision.length !== 4) return null;
+    if (t.precisionMode !== 'exact-path' && t.precisionMode !== 'exact-guidance') return null;
+    const cSample = this.burmesterCrankSample;
+    const rSample = this.burmesterRockerSample;
+    if (!cSample || !rSample) return null;
+    const poses = precisionPointsToPoses(t.precision);
+    const theta1 = t.precisionMode === 'exact-path' ? (poses[0]!.thetaRad ?? 0) : 0;
+    const params = dyadPairToFourBar(poses[0]!.point, cSample.dyad, rSample.dyad, theta1);
+    if (!params) return null;
+    const defects = checkFourBarDefects(params, poses, {
+      mode: t.precisionMode,
+      requireFullRotation: this.constraints.fullRotation,
+    });
+    return { params, defects };
+  });
 
   readonly resampledTarget = $derived.by<ResampledTarget | null>(() => {
     if (!this.target) return null;
@@ -181,16 +296,21 @@ class InverseStore {
 
   readonly activePreviewMechanism = $derived.by<MechanismConfig | null>(() => {
     const cand = this.selectedCandidate;
-    if (!cand) return null;
-    if (
-      cand.mechanismType === 'fourbar' &&
-      this.selectedCognateIndex !== null &&
-      cand.cognates &&
-      cand.cognates[this.selectedCognateIndex]
-    ) {
-      return { type: 'fourbar', params: cand.cognates[this.selectedCognateIndex]!.params };
+    if (cand) {
+      if (
+        cand.mechanismType === 'fourbar' &&
+        this.selectedCognateIndex !== null &&
+        cand.cognates &&
+        cand.cognates[this.selectedCognateIndex]
+      ) {
+        return { type: 'fourbar', params: cand.cognates[this.selectedCognateIndex]!.params };
+      }
+      return cand.mechanism;
     }
-    return cand.mechanism;
+    if (this.burmesterPreview) {
+      return { type: 'fourbar', params: this.burmesterPreview.params };
+    }
+    return null;
   });
 
   readonly activePreviewParams = $derived.by<FourBarParams | null>(() => {
@@ -508,9 +628,9 @@ class InverseStore {
     this.target = { ...this.target, timing: [] };
   }
 
-  // ---- Precision points ----
+  // ---- Precision points & Exact Synthesis ----
 
-  addPrecisionPoint(pt: Vec2, thetaDeg?: number): void {
+  setPrecisionMode(mode: PrecisionSynthesisMode): void {
     const base: TargetPath = this.target ?? {
       closed: true,
       source: 'spline',
@@ -519,14 +639,62 @@ class InverseStore {
       precision: [],
       placement: defaultTargetPlacement(),
     };
+    const precision = (base.precision ?? []).map((p, idx) => ({
+      point: [p.point[0], p.point[1]] as Vec2,
+      ...(mode === 'exact-path'
+        ? { theta: p.theta ?? idx * 60 }
+        : p.theta !== undefined
+          ? { theta: p.theta }
+          : {}),
+      ...(mode === 'exact-guidance'
+        ? { phi: p.phi ?? idx * 25 }
+        : p.phi !== undefined
+          ? { phi: p.phi }
+          : {}),
+    }));
+    this.target = { ...base, precisionMode: mode, precision };
+    this.burmesterCrankSample = null;
+    this.burmesterRockerSample = null;
+    this.burmesterPickTarget = 'crank';
+    if (mode !== 'tolerance' && !this.selectedMechanismTypes.includes('fourbar')) {
+      this.selectedMechanismTypes = ['fourbar'];
+    }
+  }
+
+  addPrecisionPoint(pt: Vec2, thetaDeg?: number, phiDeg?: number): void {
+    const base: TargetPath = this.target ?? {
+      closed: true,
+      source: 'spline',
+      points: [],
+      timing: [],
+      precision: [],
+      placement: defaultTargetPlacement(),
+    };
+    const existing = base.precision ?? [];
+    const mode = base.precisionMode ?? 'tolerance';
+    const autoTheta =
+      thetaDeg !== undefined
+        ? thetaDeg
+        : mode === 'exact-path'
+          ? existing.length * 60
+          : undefined;
+    const autoPhi =
+      phiDeg !== undefined
+        ? phiDeg
+        : mode === 'exact-guidance'
+          ? existing.length * 25
+          : undefined;
     const next = [
-      ...(base.precision ?? []),
+      ...existing,
       {
         point: [pt[0], pt[1]] as Vec2,
-        ...(thetaDeg !== undefined ? { theta: thetaDeg } : {}),
+        ...(autoTheta !== undefined ? { theta: autoTheta } : {}),
+        ...(autoPhi !== undefined ? { phi: autoPhi } : {}),
       },
     ];
     this.target = { ...base, precision: next };
+    this.burmesterCrankSample = null;
+    this.burmesterRockerSample = null;
   }
 
   movePrecisionPoint(idx: number, pt: Vec2): void {
@@ -535,17 +703,36 @@ class InverseStore {
       i === idx ? { ...p, point: [pt[0], pt[1]] as Vec2 } : p,
     );
     this.target = { ...this.target, precision: next };
+    this.burmesterCrankSample = null;
+    this.burmesterRockerSample = null;
   }
 
   updatePrecisionPointTheta(idx: number, thetaDeg: number | undefined): void {
     if (!this.target?.precision || idx < 0 || idx >= this.target.precision.length) return;
     const next = this.target.precision.map((p, i) => {
       if (i !== idx) return p;
-      const updated: { point: Vec2; theta?: number } = { point: p.point };
+      const updated: { point: Vec2; theta?: number; phi?: number } = { point: p.point };
       if (thetaDeg !== undefined && Number.isFinite(thetaDeg)) updated.theta = thetaDeg;
+      if (p.phi !== undefined) updated.phi = p.phi;
       return updated;
     });
     this.target = { ...this.target, precision: next };
+    this.burmesterCrankSample = null;
+    this.burmesterRockerSample = null;
+  }
+
+  updatePrecisionPointPhi(idx: number, phiDeg: number | undefined): void {
+    if (!this.target?.precision || idx < 0 || idx >= this.target.precision.length) return;
+    const next = this.target.precision.map((p, i) => {
+      if (i !== idx) return p;
+      const updated: { point: Vec2; theta?: number; phi?: number } = { point: p.point };
+      if (p.theta !== undefined) updated.theta = p.theta;
+      if (phiDeg !== undefined && Number.isFinite(phiDeg)) updated.phi = phiDeg;
+      return updated;
+    });
+    this.target = { ...this.target, precision: next };
+    this.burmesterCrankSample = null;
+    this.burmesterRockerSample = null;
   }
 
   removePrecisionPoint(idx: number): void {
@@ -554,6 +741,122 @@ class InverseStore {
       ...this.target,
       precision: this.target.precision.filter((_, i) => i !== idx),
     };
+    this.burmesterCrankSample = null;
+    this.burmesterRockerSample = null;
+  }
+
+  /**
+   * Pick a ground pivot along the active 4-point Burmester centre-point curve from a canvas click.
+   * Returns true if a curve point was within maxDistMm and selected.
+   */
+  pickBurmesterPivotAtWorld(worldPt: Vec2, maxDistMm: number): boolean {
+    const crankCurve = this.burmesterCrankCurve;
+    const rockerCurve = this.burmesterRockerCurve;
+    if (!crankCurve) return false;
+
+    const targetSide = this.burmesterPickTarget;
+    const activeCurve = targetSide === 'crank' ? crankCurve : (rockerCurve ?? crankCurve);
+    const hit = pickNearestBurmesterSample(activeCurve, worldPt, maxDistMm);
+    if (!hit) return false;
+
+    if (targetSide === 'crank') {
+      this.burmesterCrankSample = hit.sample;
+      if (this.precisionMode === 'exact-path') {
+        // Rocker curve depends on crank dyad's alphas; reset rocker pick so user picks on updated curve
+        this.burmesterRockerSample = null;
+      }
+      this.burmesterPickTarget = 'rocker';
+      // Clear selected synthesis candidate so the live Burmester preview is visible on canvas
+      this.candidates = [];
+      this.selectedCandidateId = null;
+    } else {
+      this.burmesterRockerSample = hit.sample;
+      this.burmesterPickTarget = 'crank';
+      this.candidates = [];
+      this.selectedCandidateId = null;
+    }
+    return true;
+  }
+
+  clearBurmesterPicks(): void {
+    this.burmesterCrankSample = null;
+    this.burmesterRockerSample = null;
+    this.burmesterPickTarget = 'crank';
+  }
+
+  /**
+   * Load a verified textbook-style exact precision-point example (4-pt or 5-pt timed / guidance).
+   */
+  loadExactExample(kind: 'timed-4' | 'timed-5' | 'guidance-4' | 'guidance-5'): void {
+    const ref = FOURBAR_PRESETS[0]!.params;
+    const angles =
+      kind === 'timed-4' || kind === 'guidance-4'
+        ? [20, 105, 195, 285]
+        : [15, 85, 160, 235, 310];
+    const mode: PrecisionSynthesisMode =
+      kind === 'guidance-4' || kind === 'guidance-5' ? 'exact-guidance' : 'exact-path';
+
+    const precision = angles.map((deg) => {
+      const p = solveFourBarPose(ref, degToRad(deg), ref.branch);
+      const phiDeg = Math.round(radToDeg(Math.atan2(p.B[1] - p.A[1], p.B[0] - p.A[0])) * 10) / 10;
+      return {
+        point: [Math.round(p.P[0] * 100) / 100, Math.round(p.P[1] * 100) / 100] as Vec2,
+        ...(mode === 'exact-path' ? { theta: deg } : { phi: phiDeg }),
+      };
+    });
+
+    const sweep = sweepMechanism({ type: 'fourbar', params: ref }, { numSamples: 96 });
+    const curvePts: Vec2[] = [];
+    for (let i = 0; i < sweep.sampleCount; i++) {
+      if (sweep.assembled[i] === 1) {
+        curvePts.push([sweep.px[i]!, sweep.py[i]!]);
+      }
+    }
+
+    this.target = {
+      closed: mode === 'exact-path',
+      source: 'preset',
+      points: mode === 'exact-path' ? curvePts : [],
+      timing: [],
+      precision,
+      precisionMode: mode,
+      placement: defaultTargetPlacement(),
+    };
+    this.selectedMechanismTypes = ['fourbar'];
+    this.candidates = [];
+    this.selectedCandidateId = null;
+    this.selectedCognateIndex = null;
+    this.burmesterCrankSample = null;
+    this.burmesterRockerSample = null;
+    this.burmesterPickTarget = 'crank';
+    this.stage = 'idle';
+  }
+
+  /**
+   * Immediately solve the finite 5-point Burmester problem and populate ResultsTab.
+   */
+  solveExact5PointNow(): void {
+    if (!this.target || this.target.precision?.length !== 5) return;
+    if (this.precisionMode === 'tolerance') return;
+    this.lastError = null;
+    this.selectedMechanismTypes = ['fourbar'];
+    const res = runExact5PointSynthesis(this.target, this.constraints, {
+      effort: this.effort,
+      seed: this.seed,
+      ...(this.sessionLoadsProvider ? { loads: this.sessionLoadsProvider() } : {}),
+      ...(this.sessionRpmProvider ? { rpm: this.sessionRpmProvider() } : {}),
+      ...(this.sessionPhysicalProvider ? { physical: this.sessionPhysicalProvider() } : {}),
+    });
+    this.candidates = res.candidates;
+    this.evaluations = res.evaluations;
+    this.elapsedMs = res.elapsedMs;
+    this.stage = 'done';
+    this.progress = 1;
+    this.selectedCandidateId = res.candidates[0]?.id ?? null;
+    this.selectedCognateIndex = null;
+    if (res.candidates.length > 0) {
+      this.activeTab = 'results';
+    }
   }
 
   // ---- Constraints & Pivot Regions ----
@@ -793,6 +1096,9 @@ class InverseStore {
       ...(this.target.precision && this.target.precision.length > 0
         ? { precision: this.target.precision }
         : {}),
+      ...(this.target.precisionMode && this.target.precisionMode !== 'tolerance'
+        ? { precisionMode: this.target.precisionMode }
+        : {}),
       placement: { ...this.target.placement },
     };
   }
@@ -851,6 +1157,7 @@ class InverseStore {
           placement,
           target.timing,
           target.precision,
+          target.precisionMode,
         );
       } else {
         this.target = {
@@ -859,6 +1166,7 @@ class InverseStore {
           points: target.points.map((p) => [p[0], p[1]]),
           timing: target.timing ?? [],
           precision: target.precision ?? [],
+          ...(target.precisionMode ? { precisionMode: target.precisionMode } : {}),
           placement,
         };
       }

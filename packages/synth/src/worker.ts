@@ -11,11 +11,12 @@ import {
 import { lookupAtlasSeeds } from './atlas.js';
 import { deriveSearchBoundsForMechanism, dimForMechanismType } from './constraints.js';
 import { copyFitness, createEmptyFitness, MechanismEvaluator } from './fitness.js';
+import { runHybridExactSynthesis } from './hybridExact.js';
 import { JDEIsland } from './jde.js';
 import { polishMechanismLM } from './lm.js';
 import { preprocessTargetForSynthesis, refineCurrentMechanism } from './pipeline.js';
 import { finalizeCandidate, rankAndDedupeRaw, type RawCandidate } from './rank.js';
-import type { SynthesisCandidate, SynthesisConstraints } from './types.js';
+import type { EffortPreset, SynthesisCandidate, SynthesisConstraints, SynthesisProgress } from './types.js';
 
 export interface SerializedRawCandidate {
   x: number[];
@@ -47,6 +48,19 @@ export type WorkerInMessage =
       searchBudgetMs: number;
       maxEvaluations?: number;
       useAtlas: boolean;
+    }
+  | {
+      type: 'run-exact';
+      runId: number;
+      target: TargetPath;
+      constraints: SynthesisConstraints;
+      loads?: SessionLoads;
+      rpm?: number;
+      physical?: SessionPhysical | null;
+      seed: number;
+      effort: EffortPreset;
+      timeBudgetMs?: number;
+      maxEvaluations?: number;
     }
   | {
       type: 'migrants';
@@ -120,6 +134,18 @@ export type WorkerOutMessage =
       mechanismType: MechanismType;
       candidates: SynthesisCandidate[];
       evaluations: number;
+    }
+  | {
+      type: 'exact-progress';
+      runId: number;
+      progress: SynthesisProgress;
+    }
+  | {
+      type: 'exact-done';
+      runId: number;
+      candidates: SynthesisCandidate[];
+      evaluations: number;
+      elapsedMs: number;
     }
   | {
       type: 'refine-done';
@@ -400,6 +426,32 @@ self.onmessage = (event: MessageEvent<WorkerInMessage>) => {
       void handleLoadAtlas(msg.mechanismType, msg.url);
     } else if (msg.type === 'start-island') {
       runIslandAsync(msg);
+    } else if (msg.type === 'run-exact') {
+      activeRunId = msg.runId;
+      const res = runHybridExactSynthesis(
+        msg.target,
+        msg.constraints,
+        {
+          effort: msg.effort,
+          timeBudgetMs: msg.timeBudgetMs,
+          maxEvaluations: msg.maxEvaluations,
+          seed: msg.seed,
+          loads: msg.loads,
+          rpm: msg.rpm,
+          physical: msg.physical,
+        },
+        (progress) => {
+          post({ type: 'exact-progress', runId: msg.runId, progress });
+        },
+        () => cancelledRunId === msg.runId || activeRunId !== msg.runId,
+      );
+      post({
+        type: 'exact-done',
+        runId: msg.runId,
+        candidates: res.candidates,
+        evaluations: res.evaluations,
+        elapsedMs: res.elapsedMs,
+      });
     } else if (msg.type === 'migrants') {
       if (msg.runId === activeRunId) {
         for (const m of msg.migrants) {

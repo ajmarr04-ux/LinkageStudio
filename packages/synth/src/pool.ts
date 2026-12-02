@@ -5,6 +5,7 @@ import {
   type MechanismType,
   type TargetPath,
 } from '@linkage-studio/core';
+import { isExactFourBarTarget } from './hybridExact.js';
 import {
   EFFORT_BUDGET_MS,
   type SynthesisCandidate,
@@ -154,6 +155,43 @@ export class SynthesisWorkerPool {
     const runId = ++this.runCounter;
     this.activeRunId = runId;
     const startTime = performance.now();
+
+    if (types.length === 1 && isExactFourBarTarget(types[0]!, target)) {
+      const worker = this.ensureWorkers(1)[0]!;
+      return new Promise((resolve, reject) => {
+        const onMsg = (ev: MessageEvent<WorkerOutMessage>) => {
+          const msg = ev.data;
+          if (msg.type === 'exact-progress' && msg.runId === runId) {
+            onProgress?.(msg.progress);
+          } else if (msg.type === 'exact-done' && msg.runId === runId) {
+            worker.removeEventListener('message', onMsg);
+            resolve({
+              candidates: msg.candidates,
+              evaluations: msg.evaluations,
+              elapsedMs: msg.elapsedMs,
+            });
+          } else if (msg.type === 'error' && msg.runId === runId) {
+            worker.removeEventListener('message', onMsg);
+            reject(new Error(msg.message));
+          }
+        };
+        worker.addEventListener('message', onMsg);
+        const req: WorkerInMessage = {
+          type: 'run-exact',
+          runId,
+          target,
+          constraints,
+          loads: options.loads,
+          rpm: options.rpm,
+          physical: options.physical,
+          seed: options.seed,
+          effort: options.effort,
+          timeBudgetMs: options.timeBudgetMs,
+          maxEvaluations: options.maxEvaluations,
+        };
+        worker.postMessage(req);
+      });
+    }
 
     const desiredWorkers = Math.max(types.length, options.workerCount ?? this.defaultWorkerCount());
     const workers = this.ensureWorkers(desiredWorkers);

@@ -311,31 +311,218 @@
           {inverse.targetTool === 'precision' ? 'Placing…' : '+ Place on Canvas'}
         </button>
       </div>
+
+      <div class="segmented-sm" role="group" aria-label="Precision point synthesis mode">
+        <button
+          type="button"
+          id="prec-mode-tolerance"
+          class:active={inverse.precisionMode === 'tolerance'}
+          onclick={() => inverse.setPrecisionMode('tolerance')}
+          title="Best-fit tolerance constraint (works for untimed points and 6-bars)"
+        >
+          Tolerance
+        </button>
+        <button
+          type="button"
+          id="prec-mode-exact-path"
+          class:active={inverse.precisionMode === 'exact-path'}
+          onclick={() => inverse.setPrecisionMode('exact-path')}
+          title="Classical exact 4-bar synthesis for 2–5 timed precision points"
+        >
+          Timed, Exact
+        </button>
+        <button
+          type="button"
+          id="prec-mode-exact-guidance"
+          class:active={inverse.precisionMode === 'exact-guidance'}
+          onclick={() => inverse.setPrecisionMode('exact-guidance')}
+          title="Rigid-body guidance through 2–5 poses (position + coupler angle φ)"
+        >
+          Body Guidance
+        </button>
+      </div>
+
+      {#if inverse.precisionMode !== 'tolerance'}
+        <div class="btn-row">
+          <button
+            type="button"
+            id="exact-sample-timed4"
+            onclick={() => {
+              inverse.loadExactExample('timed-4');
+              inverse.targetTool = 'select';
+              studio.requestFitView();
+            }}
+          >
+            4-Pt Timed
+          </button>
+          <button
+            type="button"
+            id="exact-sample-timed5"
+            onclick={() => {
+              inverse.loadExactExample('timed-5');
+              inverse.targetTool = 'select';
+              studio.requestFitView();
+            }}
+          >
+            5-Pt Timed
+          </button>
+          <button
+            type="button"
+            id="exact-sample-guidance4"
+            onclick={() => {
+              inverse.loadExactExample('guidance-4');
+              inverse.targetTool = 'select';
+              studio.requestFitView();
+            }}
+          >
+            4-Pt Guidance
+          </button>
+          <button
+            type="button"
+            id="exact-sample-guidance5"
+            onclick={() => {
+              inverse.loadExactExample('guidance-5');
+              inverse.targetTool = 'select';
+              studio.requestFitView();
+            }}
+          >
+            5-Pt Guidance
+          </button>
+        </div>
+      {/if}
+
       {#if inverse.target.precision && inverse.target.precision.length > 0}
         <div class="pin-list">
           {#each inverse.target.precision as pr, prIdx (prIdx)}
             <div class="pin-row">
               <span class="pin-label">P{prIdx + 1} ({pr.point[0].toFixed(0)}, {pr.point[1].toFixed(0)})</span>
-              <label class="pin-theta">
-                <span>θ</span>
-                <input
-                  type="number"
-                  step="5"
-                  placeholder="any"
-                  value={pr.theta ?? ''}
-                  onchange={(e) => {
-                    const raw = (e.currentTarget as HTMLInputElement).value.trim();
-                    inverse.updatePrecisionPointTheta(prIdx, raw === '' ? undefined : Number(raw));
-                  }}
-                />
-                <span>°</span>
-              </label>
+              {#if inverse.precisionMode === 'exact-guidance'}
+                <label class="pin-theta">
+                  <span>φ</span>
+                  <input
+                    type="number"
+                    step="5"
+                    value={pr.phi ?? 0}
+                    onchange={(e) => {
+                      const raw = (e.currentTarget as HTMLInputElement).value.trim();
+                      inverse.updatePrecisionPointPhi(prIdx, raw === '' ? 0 : Number(raw));
+                    }}
+                  />
+                  <span>°</span>
+                </label>
+              {:else}
+                <label class="pin-theta">
+                  <span>θ</span>
+                  <input
+                    type="number"
+                    step="5"
+                    placeholder="any"
+                    value={pr.theta ?? ''}
+                    onchange={(e) => {
+                      const raw = (e.currentTarget as HTMLInputElement).value.trim();
+                      inverse.updatePrecisionPointTheta(prIdx, raw === '' ? undefined : Number(raw));
+                    }}
+                  />
+                  <span>°</span>
+                </label>
+              {/if}
               <button type="button" class="btn-ghost" onclick={() => inverse.removePrecisionPoint(prIdx)} title="Remove precision point">
                 ×
               </button>
             </div>
           {/each}
         </div>
+      {/if}
+
+      {#if inverse.precisionMode !== 'tolerance'}
+        {@const pCount = inverse.target.precision?.length ?? 0}
+        {#if pCount === 4 && inverse.burmesterCrankCurve}
+          <div class="burmester-box" id="burmester-4pt-panel">
+            <div class="row-between">
+              <span class="stat-k">4-Pt Burmester Curves</span>
+              <label class="checkbox-inline">
+                <input type="checkbox" bind:checked={inverse.showBurmesterCurves} />
+                <span>Show</span>
+              </label>
+            </div>
+            <p class="hint">
+              Click the solid centre-point curve on the canvas to pick
+              <strong>{inverse.burmesterPickTarget === 'crank' ? 'O2 (crank pivot)' : 'O4 (rocker pivot)'}</strong>,
+              or use the Run tab for Hybrid Exact + Best-Fit optimization.
+            </p>
+            <div class="btn-row">
+              <button
+                type="button"
+                class:active={inverse.burmesterPickTarget === 'crank'}
+                onclick={() => {
+                  inverse.burmesterPickTarget = 'crank';
+                  inverse.targetTool = 'select';
+                }}
+              >
+                Pick O2 {inverse.burmesterCrankSample ? '✓' : ''}
+              </button>
+              <button
+                type="button"
+                class:active={inverse.burmesterPickTarget === 'rocker'}
+                onclick={() => {
+                  inverse.burmesterPickTarget = 'rocker';
+                  inverse.targetTool = 'select';
+                }}
+              >
+                Pick O4 {inverse.burmesterRockerSample ? '✓' : ''}
+              </button>
+              {#if inverse.burmesterCrankSample || inverse.burmesterRockerSample}
+                <button type="button" class="btn-ghost" onclick={() => inverse.clearBurmesterPicks()}>
+                  Reset
+                </button>
+              {/if}
+            </div>
+            {#if inverse.burmesterPreview}
+              {@const bp = inverse.burmesterPreview}
+              <div class="row-between" style="margin-top: 4px">
+                <span class="hint" id="burmester-preview-status">
+                  {bp.defects.defectFree ? 'Defect-free' : bp.defects.reasons.join(' · ')}
+                  (err {bp.defects.maxPositionErrorMm.toExponential(1)} mm)
+                </span>
+                <button
+                  type="button"
+                  id="btn-open-burmester-preview"
+                  onclick={() => studio.loadFourBarFromSynthesis(bp.params)}
+                >
+                  Open in Forward
+                </button>
+              </div>
+            {/if}
+          </div>
+        {:else if pCount === 5}
+          <div class="burmester-box" id="burmester-5pt-panel">
+            <div class="row-between">
+              <span class="stat-k">5-Pt Burmester Points</span>
+              <button
+                type="button"
+                id="btn-solve-5pt-exact"
+                onclick={() => inverse.solveExact5PointNow()}
+              >
+                Solve 5-Pt Exact
+              </button>
+            </div>
+            <p class="hint">
+              Computes all finite Burmester-point 4-bar linkages (0 free choices) and flags branch, order, and rotation defects.
+            </p>
+          </div>
+        {:else if pCount >= 2 && pCount <= 3}
+          <p class="hint">
+            {pCount} exact {inverse.precisionMode === 'exact-guidance' ? 'poses' : 'timed points'}: free choices will be optimized in Hybrid Exact mode to hit every point to &lt; 10⁻⁶ mm while best-fitting the path.
+          </p>
+        {:else if pCount > 5}
+          <p class="hint" style="color: var(--danger, #dc2626)">
+            Exact 4-bar synthesis supports 2–5 points (currently {pCount}). Remove extra points or switch to Tolerance mode.
+          </p>
+        {:else}
+          <p class="hint">
+            Place 2–5 precision points on the canvas (or load an example above) for exact 4-bar synthesis.
+          </p>
+        {/if}
       {/if}
     </div>
 
@@ -702,6 +889,16 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     background: var(--bg-surface);
+  }
+
+  .burmester-box {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg-panel);
   }
 
   .err-banner {

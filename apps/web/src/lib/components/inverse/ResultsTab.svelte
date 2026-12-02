@@ -147,7 +147,20 @@
             <div class="cand-info">
               <div class="cand-title">
                 <strong>#{idx + 1} {mechLabel(cand.mechanismType)}</strong>
-                {#if cand.feasible}
+                {#if cand.synthesisMethod === 'exact'}
+                  <span class="pill" style="background: rgba(14,165,233,0.16); color: #0284c7;">Exact</span>
+                {:else if cand.synthesisMethod === 'hybrid-exact'}
+                  <span class="pill" style="background: rgba(14,165,233,0.16); color: #0284c7;">Hybrid</span>
+                {/if}
+                {#if cand.exactDefects}
+                  {#if cand.exactDefects.defectFree}
+                    <span class="pill ok" data-defect-status="free">Defect-free</span>
+                  {:else}
+                    {#each cand.exactDefects.reasons as reason (reason)}
+                      <span class="pill fail" data-defect-status="defect">{reason}</span>
+                    {/each}
+                  {/if}
+                {:else if cand.feasible}
                   <span class="pill ok">Feasible</span>
                 {:else}
                   <span class="pill fail">Infeasible</span>
@@ -163,7 +176,12 @@
                   <span>Timing: {cand.timingMaxMm.toFixed(2)} mm (θ₀={radToDeg(cand.theta0Rad).toFixed(1)}°)</span>
                 {/if}
                 {#if cand.precisionMaxMm !== undefined}
-                  <span>Prec max: {cand.precisionMaxMm.toFixed(3)} mm</span>
+                  <span>
+                    Prec max: {cand.precisionMaxMm < 1e-3 ? cand.precisionMaxMm.toExponential(1) : cand.precisionMaxMm.toFixed(3)} mm
+                  </span>
+                {/if}
+                {#if cand.exactDefects && cand.exactDefects.maxAngleErrorDeg > 0}
+                  <span>Pose Δφ: {cand.exactDefects.maxAngleErrorDeg.toFixed(3)}°</span>
                 {/if}
                 {#if cand.layersRequired !== undefined}
                   <span>Layers: <strong>{cand.layersRequired}</strong></span>

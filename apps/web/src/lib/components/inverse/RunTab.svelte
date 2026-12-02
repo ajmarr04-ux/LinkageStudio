@@ -171,6 +171,22 @@
     </div>
   </div>
 
+  {#if inverse.isExactActive}
+    {@const pCount = inverse.target?.precision?.length ?? 0}
+    <div class="card" id="exact-mode-banner" style="border-color: var(--accent);">
+      <h4>
+        {pCount === 5 ? 'Exact 5-Point Burmester Synthesis' : `Hybrid Exact (${pCount}-Pt) + Best-Fit`}
+      </h4>
+      <p style="margin:4px 0 0; font-size:11px; color:var(--text-muted); line-height:1.4;">
+        {#if pCount === 5}
+          0 free choices: solves all finite Burmester-point 4-bar linkages directly and filters branch, order, and rotation defects.
+        {:else}
+          Every candidate hits all {pCount} exact {inverse.precisionMode === 'exact-guidance' ? 'poses' : 'timed points'} to &lt; 10⁻⁶ mm by construction while optimizing free choices for path fit and defect-free motion.
+        {/if}
+      </p>
+    </div>
+  {/if}
+
   <div class="action-row">
     {#if !inverse.running}
       <button

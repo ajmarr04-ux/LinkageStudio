@@ -1386,7 +1386,8 @@ export interface SessionTarget {
   controlPoints?: Vec2[];
   points: Vec2[];
   timing?: Array<{ index: number; theta: number }>;
-  precision?: Array<{ point: Vec2; theta?: number }>;
+  precision?: Array<{ point: Vec2; theta?: number; phi?: number }>;
+  precisionMode?: 'tolerance' | 'exact-path' | 'exact-guidance';
   placement?: {
     position: 'fixed' | 'free';
     rotation: 'fixed' | 'free';

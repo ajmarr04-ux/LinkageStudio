@@ -9,3 +9,4 @@ export * from './rank.js';
 export * from './pipeline.js';
 export * from './pool.js';
 export * from './atlasGen.js';
+export * from './hybridExact.js';

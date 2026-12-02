@@ -1,6 +1,7 @@
 import type {
   Bounds2D,
   CrankDirection,
+  ExactSynthesisDefects,
   FourBarParams,
   GroundPivotId,
   MechanismConfig,
@@ -132,6 +133,10 @@ export interface SynthesisCandidate {
   assignedLayers?: Partial<Record<MovingLinkId, number>>;
   /** Minimum physical clearance over the cycle in mm */
   minClearanceMm?: number;
+  /** Exact synthesis defect report (for 2-5 point exact/hybrid synthesis) */
+  exactDefects?: ExactSynthesisDefects;
+  /** Which synthesis method produced this candidate */
+  synthesisMethod?: 'global' | 'exact' | 'hybrid-exact';
   cognates?: CandidateCognate[];
 }
 

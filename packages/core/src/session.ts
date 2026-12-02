@@ -288,6 +288,9 @@ export function serializeSession(
       points: target.points.map((p) => [p[0], p[1]] as Vec2),
       ...(target.timing && target.timing.length > 0 ? { timing: target.timing } : {}),
       ...(target.precision && target.precision.length > 0 ? { precision: target.precision } : {}),
+      ...(target.precisionMode && target.precisionMode !== 'tolerance'
+        ? { precisionMode: target.precisionMode }
+        : {}),
       ...(target.placement ? { placement: { ...target.placement } } : {}),
     };
   }
@@ -774,11 +777,17 @@ export function parseSession(raw: unknown): SessionDocument {
               precision.push({
                 point: pt,
                 ...(isFiniteNum(o['theta']) ? { theta: o['theta'] } : {}),
+                ...(isFiniteNum(o['phi']) ? { phi: o['phi'] } : {}),
               });
             }
           }
         }
       }
+      const pmRaw = tr['precisionMode'];
+      const precisionMode: SessionTarget['precisionMode'] =
+        pmRaw === 'exact-path' || pmRaw === 'exact-guidance' || pmRaw === 'tolerance'
+          ? pmRaw
+          : undefined;
       target = {
         closed: tr['closed'] !== false,
         ...(typeof tr['source'] === 'string' ? { source: tr['source'] } : {}),
@@ -786,6 +795,7 @@ export function parseSession(raw: unknown): SessionDocument {
         points: pts,
         ...(timing && timing.length > 0 ? { timing } : {}),
         ...(precision && precision.length > 0 ? { precision } : {}),
+        ...(precisionMode ? { precisionMode } : {}),
         ...(placement ? { placement } : {}),
       };
     }

@@ -16,6 +16,10 @@ import {
   mechanismToVector,
 } from './constraints.js';
 import { copyFitness, createEmptyFitness, MechanismEvaluator } from './fitness.js';
+import {
+  isExactFourBarTarget,
+  runHybridExactSynthesis,
+} from './hybridExact.js';
 import { JDEIsland } from './jde.js';
 import { polishMechanismLM } from './lm.js';
 import { finalizeCandidate, rankAndDedupeRaw, type RawCandidate } from './rank.js';
@@ -70,12 +74,16 @@ export function preprocessTargetForSynthesis(target: TargetPath): ResampledTarge
 /**
  * Synchronous/cooperative 4-stage synthesis pipeline for 4-bar, Watt II, or Stephenson III.
  * Runs Stage 1 (atlas lookup) -> Stage 2 (jDE global search) -> Stage 3 (LM polish) -> Stage 4 (rank/dedupe/cognates).
+ * When a 4-bar target uses exact precision mode (2-5 points), routes to exact Burmester / hybrid exact synthesis.
  */
 export function runMechanismSynthesis(
   params: RunMechanismSynthesisParams,
 ): RunFourBarSynthesisResult {
-  const startTime = performance.now();
   const { mechanismType, target, constraints, options, atlas, onProgress, shouldCancel } = params;
+  if (isExactFourBarTarget(mechanismType, target)) {
+    return runHybridExactSynthesis(target, constraints, options, onProgress, shouldCancel);
+  }
+  const startTime = performance.now();
   const resampled = preprocessTargetForSynthesis(target);
   const bounds = deriveSearchBoundsForMechanism(mechanismType, resampled, constraints);
   const evaluator = new MechanismEvaluator(

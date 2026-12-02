@@ -170,6 +170,10 @@
       draggingControlIdx,
       targetTool: inverse.targetTool,
       theme: studio.theme,
+      burmesterCrankCurve: inverse.burmesterCrankCurve,
+      burmesterRockerCurve: inverse.burmesterRockerCurve,
+      burmesterCrankSample: inverse.burmesterCrankSample,
+      burmesterRockerSample: inverse.burmesterRockerSample,
     });
 
     ctx.restore();
@@ -250,6 +254,10 @@
     void inverse.activePreviewMechanism;
     void inverse.showDeviationOverlay;
     void inverse.targetTool;
+    void inverse.burmesterCrankCurve;
+    void inverse.burmesterRockerCurve;
+    void inverse.burmesterCrankSample;
+    void inverse.burmesterRockerSample;
     void hoveredControlIdx;
     void draggingControlIdx;
     void draggingPrecisionIdx;
@@ -420,6 +428,14 @@
         draggingPrecisionIdx = precIdx;
         canvasEl.setPointerCapture(e.pointerId);
         return;
+      }
+
+      // 2e. Interactive 4-point Burmester centre-point curve picking (click near curve to pick O2 / O4)
+      if (inverse.burmesterCrankCurve && inverse.targetTool !== 'precision' && inverse.targetTool !== 'freehand') {
+        const hitTolMm = 14 / Math.max(0.1, camera.zoom);
+        if (inverse.pickBurmesterPivotAtWorld([wx, wy], hitTolMm)) {
+          return;
+        }
       }
       if (inverse.targetTool === 'precision') {
         inverse.addPrecisionPoint([wx, wy]);

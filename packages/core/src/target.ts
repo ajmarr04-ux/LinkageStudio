@@ -15,10 +15,14 @@ export interface TargetTimingMark {
   theta: number;
 }
 
+export type PrecisionSynthesisMode = 'tolerance' | 'exact-path' | 'exact-guidance';
+
 export interface TargetPrecisionPoint {
   point: Vec2;
-  /** Optional crank angle in degrees */
+  /** Optional crank angle in degrees (required for exact timed path synthesis) */
   theta?: number;
+  /** Optional coupler orientation angle in degrees (used for exact rigid-body guidance) */
+  phi?: number;
 }
 
 export type TargetSourceKind = 'spline' | 'freehand' | 'svg' | 'csv' | 'json' | 'dxf' | 'preset';
@@ -32,6 +36,8 @@ export interface TargetPath {
   points: Vec2[];
   timing?: TargetTimingMark[];
   precision?: TargetPrecisionPoint[];
+  /** Precision point synthesis mode (defaults to 'tolerance') */
+  precisionMode?: PrecisionSynthesisMode;
   placement: TargetPlacement;
 }
 

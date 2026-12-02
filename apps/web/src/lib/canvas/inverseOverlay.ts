@@ -1,10 +1,13 @@
-import type {
-  Bounds2D,
-  GroundPivotId,
-  PivotConstraint,
-  ResampledTarget,
-  TargetPath,
-  Vec2,
+import {
+  degToRad,
+  type Bounds2D,
+  type BurmesterCurveResult,
+  type BurmesterCurveSample,
+  type GroundPivotId,
+  type PivotConstraint,
+  type ResampledTarget,
+  type TargetPath,
+  type Vec2,
 } from '@linkage-studio/core';
 import type { CanvasTargetTool } from '../state/inverse.svelte.js';
 import { worldToScreen, type Camera } from './camera.js';
@@ -23,6 +26,10 @@ export interface InverseOverlayData {
   draggingControlIdx: number | null;
   targetTool: CanvasTargetTool;
   theme: 'light' | 'dark';
+  burmesterCrankCurve?: BurmesterCurveResult | null;
+  burmesterRockerCurve?: BurmesterCurveResult | null;
+  burmesterCrankSample?: BurmesterCurveSample | null;
+  burmesterRockerSample?: BurmesterCurveSample | null;
 }
 
 export type BoxHandle = 'nw' | 'ne' | 'se' | 'sw';
@@ -243,13 +250,39 @@ export function renderInverseOverlay(
     ctx.restore();
   }
 
-  // 4c. Precision points (ordered diamonds P1..Pn)
+  // 4c. Precision points (ordered diamonds P1..Pn, plus orientation arrows for rigid-body guidance)
   if (isInverse && data.target?.precision && data.target.precision.length > 0) {
+    const isGuidance = data.target.precisionMode === 'exact-guidance';
     ctx.save();
     ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif';
     for (let i = 0; i < data.target.precision.length; i++) {
       const pr = data.target.precision[i]!;
       const [sx, sy] = worldToScreen(camera, pr.point[0], pr.point[1], width, height);
+
+      // Draw orientation arrow for rigid-body guidance poses
+      if (isGuidance && pr.phi !== undefined) {
+        const rad = degToRad(pr.phi);
+        const lenPx = 22;
+        const ex = sx + Math.cos(rad) * lenPx;
+        const ey = sy - Math.sin(rad) * lenPx; // canvas y is inverted
+        ctx.strokeStyle = data.theme === 'dark' ? '#f472b6' : '#db2777';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+        // Arrowhead
+        const head = 6;
+        const a1 = rad + Math.PI * 0.82;
+        const a2 = rad - Math.PI * 0.82;
+        ctx.beginPath();
+        ctx.moveTo(ex, ey);
+        ctx.lineTo(ex + Math.cos(a1) * head, ey - Math.sin(a1) * head);
+        ctx.moveTo(ex, ey);
+        ctx.lineTo(ex + Math.cos(a2) * head, ey - Math.sin(a2) * head);
+        ctx.stroke();
+      }
+
       ctx.beginPath();
       ctx.moveTo(sx, sy - 6);
       ctx.lineTo(sx + 6, sy);
@@ -261,11 +294,84 @@ export function renderInverseOverlay(
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 1.5;
       ctx.stroke();
-      const label = pr.theta !== undefined ? `P${i + 1} (${pr.theta}°)` : `P${i + 1}`;
+      const label = isGuidance
+        ? `P${i + 1} (φ=${(pr.phi ?? 0).toFixed(0)}°)`
+        : pr.theta !== undefined
+          ? `P${i + 1} (${pr.theta}°)`
+          : `P${i + 1}`;
       ctx.fillStyle = data.theme === 'dark' ? '#f9a8d4' : '#be185d';
       ctx.fillText(label, sx + 8, sy + 3);
     }
     ctx.restore();
+  }
+
+  // 4d. 4-point Burmester centre-point (m) and circle-point (k) curves
+  if (isInverse && data.burmesterCrankCurve) {
+    const drawPolylines = (
+      polylines: readonly Vec2[][],
+      stroke: string,
+      lineWidth: number,
+      dash: number[],
+    ) => {
+      ctx.save();
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = lineWidth;
+      ctx.setLineDash(dash);
+      for (const poly of polylines) {
+        if (poly.length < 2) continue;
+        ctx.beginPath();
+        for (let i = 0; i < poly.length; i++) {
+          const [sx, sy] = worldToScreen(camera, poly[i]![0], poly[i]![1], width, height);
+          if (i === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    };
+
+    const crankCentreColor = data.theme === 'dark' ? '#38bdf8' : '#0284c7';
+    const crankCircleColor = data.theme === 'dark' ? 'rgba(56, 189, 248, 0.5)' : 'rgba(2, 132, 199, 0.45)';
+    drawPolylines(data.burmesterCrankCurve.centrePolylines, crankCentreColor, 1.9, []);
+    drawPolylines(data.burmesterCrankCurve.circlePolylines, crankCircleColor, 1.2, [4, 4]);
+
+    if (data.burmesterRockerCurve && data.burmesterRockerCurve !== data.burmesterCrankCurve) {
+      const rockerCentreColor = data.theme === 'dark' ? '#fb923c' : '#ea580c';
+      const rockerCircleColor = data.theme === 'dark' ? 'rgba(251, 146, 60, 0.5)' : 'rgba(234, 88, 12, 0.45)';
+      drawPolylines(data.burmesterRockerCurve.centrePolylines, rockerCentreColor, 1.9, []);
+      drawPolylines(data.burmesterRockerCurve.circlePolylines, rockerCircleColor, 1.2, [4, 4]);
+    }
+
+    // Highlight picked crank/rocker pivots on the Burmester curve
+    const drawPicked = (sample: BurmesterCurveSample | null | undefined, label: string, color: string) => {
+      if (!sample) return;
+      const [ox, oy] = worldToScreen(camera, sample.centrePoint[0], sample.centrePoint[1], width, height);
+      const [mx, my] = worldToScreen(camera, sample.circlePoint[0], sample.circlePoint[1], width, height);
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(mx, my);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.beginPath();
+      ctx.arc(ox, oy, 6.5, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = data.theme === 'dark' ? '#f8fafc' : '#0f172a';
+      ctx.font = '700 10px ui-sans-serif, system-ui, sans-serif';
+      ctx.fillText(label, ox + 9, oy - 6);
+      ctx.restore();
+    };
+
+    drawPicked(data.burmesterCrankSample, 'O2 (picked)', crankCentreColor);
+    drawPicked(data.burmesterRockerSample, 'O4 (picked)', data.theme === 'dark' ? '#fb923c' : '#ea580c');
   }
 
   // 5. Active freehand draft stroke
