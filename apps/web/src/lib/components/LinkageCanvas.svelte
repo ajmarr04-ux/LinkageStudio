@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { getMechanismTopology } from '@linkage-studio/core';
   import { studio, type JointId } from '../state/studio.svelte.js';
   import { fitCameraToBounds, screenToWorld, type Camera } from '../canvas/camera.js';
   import {
@@ -24,6 +25,8 @@
   let dirty = true;
   let rafId: number | null = null;
   let hasInitialFit = false;
+
+  const jointIds = $derived(getMechanismTopology(studio.mechanism.type).allJoints);
 
   function scheduleRedraw() {
     dirty = true;
@@ -51,7 +54,7 @@
     ctx.save();
     ctx.scale(dpr, dpr);
     renderCanvas(ctx, width, height, camera, {
-      params: studio.params,
+      mechanism: studio.mechanism,
       pose: studio.pose,
       sweep: studio.sweep,
       footprint: studio.diagnostics.footprint,
@@ -75,9 +78,25 @@
     scheduleRedraw();
   }
 
+  // Keep studio.currentView synchronized for session serialization
+  $effect(() => {
+    studio.currentView = { center: [camera.cx, camera.cy], zoom: camera.zoom };
+  });
+
+  // Apply explicit camera view from loaded share links / sessions
+  $effect(() => {
+    const pv = studio.pendingView;
+    if (pv) {
+      camera = { cx: pv.center[0], cy: pv.center[1], zoom: pv.zoom };
+      studio.pendingView = null;
+      hasInitialFit = true;
+      scheduleRedraw();
+    }
+  });
+
   // Trigger redraw whenever reactive studio state or camera changes
   $effect(() => {
-    void studio.params;
+    void studio.mechanism;
     void studio.pose;
     void studio.sweep;
     void studio.diagnostics;
@@ -106,6 +125,17 @@
   });
 
   onMount(() => {
+    // Register PNG snapshot provider
+    studio.canvasSnapshotFn = () =>
+      new Promise<Blob | null>((resolve) => {
+        if (!canvasEl) {
+          resolve(null);
+          return;
+        }
+        flushRedraw();
+        canvasEl.toBlob((blob) => resolve(blob), 'image/png');
+      });
+
     if (!containerEl) return;
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
@@ -121,6 +151,7 @@
     ro.observe(containerEl);
 
     return () => {
+      studio.canvasSnapshotFn = null;
       ro.disconnect();
       if (rafId !== null) cancelAnimationFrame(rafId);
     };
@@ -135,7 +166,6 @@
     if (!canvasEl) return;
     const [sx, sy] = getPointerCanvasCoords(e);
 
-    // Middle button or Space-drag pans
     if (e.button === 1) {
       panning = true;
       panStart = { sx, sy, cx: camera.cx, cy: camera.cy };
@@ -144,7 +174,16 @@
     }
     if (e.button !== 0) return;
 
-    const hit = hitTestScene(sx, sy, width, height, camera, studio.params, studio.pose, studio.sweep);
+    const hit = hitTestScene(
+      sx,
+      sy,
+      width,
+      height,
+      camera,
+      studio.mechanism,
+      studio.pose,
+      studio.sweep,
+    );
     if (hit?.kind === 'joint') {
       draggingJoint = hit.id;
       studio.selectedJoint = hit.id;
@@ -153,7 +192,6 @@
       return;
     }
 
-    // Empty space drag pans the camera
     studio.selectedJoint = null;
     panning = true;
     panStart = { sx, sy, cx: camera.cx, cy: camera.cy };
@@ -182,7 +220,16 @@
       return;
     }
 
-    hover = hitTestScene(sx, sy, width, height, camera, studio.params, studio.pose, studio.sweep);
+    hover = hitTestScene(
+      sx,
+      sy,
+      width,
+      height,
+      camera,
+      studio.mechanism,
+      studio.pose,
+      studio.sweep,
+    );
   }
 
   function handlePointerUp(e: PointerEvent) {
@@ -227,8 +274,6 @@
     draggingJoint || panning ? 'grabbing' : hover?.kind === 'joint' ? 'grab' : 'default',
   );
 
-  // Keyboard nudge for accessibility when a joint button is focused
-  const jointIds: JointId[] = ['O2', 'O4', 'A', 'B', 'P'];
   function handleJointKeydown(id: JointId, e: KeyboardEvent) {
     const step = e.shiftKey ? 5 : 1;
     let dx = 0;
@@ -241,8 +286,8 @@
 
     e.preventDefault();
     e.stopPropagation();
-    const pos = studio.pose[id];
-    if (!Number.isFinite(pos[0]) || !Number.isFinite(pos[1])) return;
+    const pos = studio.pose.joints[id];
+    if (!pos || !Number.isFinite(pos[0]) || !Number.isFinite(pos[1])) return;
     studio.beginTransaction();
     studio.dragJointTo(id, pos[0] + dx, pos[1] + dy);
     studio.commitTransaction();
@@ -260,7 +305,7 @@
     onpointercancel={handlePointerUp}
     onpointerleave={handlePointerLeave}
     onwheel={handleWheel}
-    aria-label="Interactive 4-bar linkage canvas"
+    aria-label="Interactive planar linkage canvas"
   ></canvas>
 
   <!-- Floating HUD toolbar -->

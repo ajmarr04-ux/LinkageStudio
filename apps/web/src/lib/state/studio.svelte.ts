@@ -1,67 +1,135 @@
 import {
-  FOURBAR_PRESETS,
-  analyzeFourBar,
+  MECHANISM_PRESETS,
+  analyzeMechanism,
   degToRad,
-  getPresetById,
+  getMechanismPresetById,
+  getPresetsByType,
   normalizeAngleRad,
-  solveFourBarPose,
-  sweepFourBar,
+  serializeSession,
+  sessionToMechanism,
+  solveMechanismPose,
+  sweepMechanism,
   type Branch,
-  type FourBarDiagnostics,
-  type FourBarParams,
-  type FourBarPose,
+  type MechanismConfig,
+  type MechanismDiagnostics,
+  type MechanismJointId,
+  type MechanismPose,
+  type MechanismSweepResult,
+  type MechanismType,
+  type SessionDocument,
   type SweepMode,
-  type SweepResult,
   type Unit,
+  type Vec2,
 } from '@linkage-studio/core';
 
-export type JointId = 'O2' | 'O4' | 'A' | 'B' | 'P';
-export type LockKey = 'O2' | 'O4' | 'a' | 'b' | 'c' | 'P';
+export type JointId = MechanismJointId;
+export type LockKey = 'O2' | 'O4' | 'O6' | 'a' | 'b' | 'c' | 'E' | 'C' | 'e' | 'd2' | 'f' | 'P';
 
 export interface ParamLocks {
   O2: boolean;
   O4: boolean;
+  O6: boolean;
   a: boolean;
   b: boolean;
   c: boolean;
+  E: boolean;
+  C: boolean;
+  e: boolean;
+  d2: boolean;
+  f: boolean;
   P: boolean;
+}
+
+export interface Notice {
+  id: number;
+  message: string;
+  kind: 'info' | 'success' | 'warning' | 'error';
 }
 
 const MAX_HISTORY = 150;
 const MIN_LINK_MM = 2;
 
-function cloneParams(p: FourBarParams): FourBarParams {
+function cloneMechanism(m: MechanismConfig): MechanismConfig {
+  if (m.type === 'fourbar') {
+    const p = m.params;
+    return {
+      type: 'fourbar',
+      params: {
+        O2: [p.O2[0], p.O2[1]],
+        O4: [p.O4[0], p.O4[1]],
+        a: p.a,
+        b: p.b,
+        c: p.c,
+        P: [p.P[0], p.P[1]],
+        branch: p.branch,
+        theta0: p.theta0,
+      },
+    };
+  }
+  if (m.type === 'watt2') {
+    const p = m.params;
+    return {
+      type: 'watt2',
+      params: {
+        O2: [p.O2[0], p.O2[1]],
+        O4: [p.O4[0], p.O4[1]],
+        O6: [p.O6[0], p.O6[1]],
+        a: p.a,
+        b: p.b,
+        c: p.c,
+        E: [p.E[0], p.E[1]],
+        e: p.e,
+        f: p.f,
+        P: [p.P[0], p.P[1]],
+        branches: [p.branches[0], p.branches[1]],
+        theta0: p.theta0,
+      },
+    };
+  }
+  const p = m.params;
   return {
-    O2: [p.O2[0], p.O2[1]],
-    O4: [p.O4[0], p.O4[1]],
-    a: p.a,
-    b: p.b,
-    c: p.c,
-    P: [p.P[0], p.P[1]],
-    branch: p.branch,
-    theta0: p.theta0,
+    type: 'stephenson3',
+    params: {
+      O2: [p.O2[0], p.O2[1]],
+      O4: [p.O4[0], p.O4[1]],
+      O6: [p.O6[0], p.O6[1]],
+      a: p.a,
+      b: p.b,
+      c: p.c,
+      C: [p.C[0], p.C[1]],
+      d2: p.d2,
+      f: p.f,
+      P: [p.P[0], p.P[1]],
+      branches: [p.branches[0], p.branches[1]],
+      theta0: p.theta0,
+    },
   };
 }
 
-function paramsEqual(a: FourBarParams, b: FourBarParams): boolean {
-  return (
-    a.O2[0] === b.O2[0] &&
-    a.O2[1] === b.O2[1] &&
-    a.O4[0] === b.O4[0] &&
-    a.O4[1] === b.O4[1] &&
-    a.a === b.a &&
-    a.b === b.b &&
-    a.c === b.c &&
-    a.P[0] === b.P[0] &&
-    a.P[1] === b.P[1] &&
-    a.branch === b.branch &&
-    a.theta0 === b.theta0
-  );
+function mechanismsEqual(a: MechanismConfig, b: MechanismConfig): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function defaultLocks(): ParamLocks {
+  return {
+    O2: false,
+    O4: false,
+    O6: false,
+    a: false,
+    b: false,
+    c: false,
+    E: false,
+    C: false,
+    e: false,
+    d2: false,
+    f: false,
+    P: false,
+  };
 }
 
 class StudioStore {
-  params = $state<FourBarParams>(cloneParams(FOURBAR_PRESETS[0]!.params));
-  presetId = $state<string | null>(FOURBAR_PRESETS[0]!.id);
+  mechanism = $state<MechanismConfig>(cloneMechanism(MECHANISM_PRESETS[0]!.mechanism));
+  presetId = $state<string | null>(MECHANISM_PRESETS[0]!.id);
   unit = $state<Unit>('mm');
   theme = $state<'light' | 'dark'>('light');
   activeTab = $state<'parameters' | 'diagnostics'>('parameters');
@@ -72,16 +140,9 @@ class StudioStore {
   rpm = $state<number>(30);
 
   // Locks (FR-3)
-  locks = $state<ParamLocks>({
-    O2: false,
-    O4: false,
-    a: false,
-    b: false,
-    c: false,
-    P: false,
-  });
+  locks = $state<ParamLocks>(defaultLocks());
 
-  // Display & snapping options (FR-4, FR-7, FR-9, FR-12, FR-15, FR-17)
+  // Display & snapping options
   gridSnap = $state<boolean>(false);
   gridPitchMm = $state<number>(5);
   integerLengthSnap = $state<boolean>(false);
@@ -93,90 +154,110 @@ class StudioStore {
   sweepMode = $state<SweepMode>('crank');
   transmissionWarningDeg = $state<number>(40);
 
-  // Accessibility / selection
+  // Accessibility / selection / camera sync
   selectedJoint = $state<JointId | null>(null);
   fitViewCounter = $state<number>(0);
+  pendingView = $state<{ center: Vec2; zoom: number } | null>(null);
+  currentView: { center: Vec2; zoom: number } = { center: [45, 15], zoom: 3.4 };
+  canvasSnapshotFn: (() => Promise<Blob | null>) | null = null;
+
+  // User-facing transient notice / toast
+  notice = $state<Notice | null>(null);
+  private noticeTimer: ReturnType<typeof setTimeout> | null = null;
+  private noticeSeq = 0;
 
   // Undo / Redo (FR-5)
-  private undoStack = $state<FourBarParams[]>([]);
-  private redoStack = $state<FourBarParams[]>([]);
-  private txStartSnapshot: FourBarParams | null = null;
+  private undoStack = $state<MechanismConfig[]>([]);
+  private redoStack = $state<MechanismConfig[]>([]);
+  private txStartSnapshot: MechanismConfig | null = null;
 
-  // Derived kinematics (recomputed automatically on param / option change)
-  sweep: SweepResult = $derived(
-    sweepFourBar(this.params, {
+  // Derived kinematics
+  sweep: MechanismSweepResult = $derived(
+    sweepMechanism(this.mechanism, {
       numSamples: this.sampleCount,
       mode: this.sweepMode,
     }),
   );
 
-  pose: FourBarPose = $derived(solveFourBarPose(this.params, this.theta));
+  pose: MechanismPose = $derived(solveMechanismPose(this.mechanism, this.theta));
 
-  diagnostics: FourBarDiagnostics = $derived(
-    analyzeFourBar(this.params, this.sweep, {
+  diagnostics: MechanismDiagnostics = $derived(
+    analyzeMechanism(this.mechanism, this.sweep, {
       transmissionWarningDeg: this.transmissionWarningDeg,
     }),
   );
 
   groundLength: number = $derived(
-    Math.hypot(this.params.O4[0] - this.params.O2[0], this.params.O4[1] - this.params.O2[1]),
+    Math.hypot(
+      this.mechanism.params.O4[0] - this.mechanism.params.O2[0],
+      this.mechanism.params.O4[1] - this.mechanism.params.O2[1],
+    ),
   );
 
   canUndo: boolean = $derived(this.undoStack.length > 0);
   canRedo: boolean = $derived(this.redoStack.length > 0);
 
-  private pushUndo(snapshot: FourBarParams): void {
+  showNotice(message: string, kind: Notice['kind'] = 'info', durationMs = 3500): void {
+    if (this.noticeTimer) clearTimeout(this.noticeTimer);
+    this.notice = { id: ++this.noticeSeq, message, kind };
+    this.noticeTimer = setTimeout(() => {
+      this.notice = null;
+      this.noticeTimer = null;
+    }, durationMs);
+  }
+
+  private pushUndo(snapshot: MechanismConfig): void {
     this.undoStack = [...this.undoStack.slice(-(MAX_HISTORY - 1)), snapshot];
     this.redoStack = [];
   }
 
-  /** Begin a coalesced edit transaction (e.g. canvas drag or slider scrub). */
   beginTransaction(): void {
     if (!this.txStartSnapshot) {
-      this.txStartSnapshot = cloneParams(this.params);
+      this.txStartSnapshot = cloneMechanism(this.mechanism);
     }
   }
 
-  /** Commit an active transaction to the undo stack if params actually changed. */
   commitTransaction(): void {
     if (this.txStartSnapshot) {
-      if (!paramsEqual(this.txStartSnapshot, this.params)) {
+      if (!mechanismsEqual(this.txStartSnapshot, this.mechanism)) {
         this.pushUndo(this.txStartSnapshot);
       }
       this.txStartSnapshot = null;
     }
   }
 
-  /** Update params with automatic history recording (when outside a transaction). */
-  updateParams(updater: (draft: FourBarParams) => void, recordHistory = true): void {
-    const before = recordHistory && !this.txStartSnapshot ? cloneParams(this.params) : null;
-    const next = cloneParams(this.params);
-    updater(next);
-    next.a = Math.max(MIN_LINK_MM, next.a);
-    next.b = Math.max(MIN_LINK_MM, next.b);
-    next.c = Math.max(MIN_LINK_MM, next.c);
+  private clampLinkLengths(m: MechanismConfig): void {
+    m.params.a = Math.max(MIN_LINK_MM, m.params.a);
+    m.params.b = Math.max(MIN_LINK_MM, m.params.b);
+    m.params.c = Math.max(MIN_LINK_MM, m.params.c);
+    if (m.type === 'watt2') {
+      m.params.e = Math.max(MIN_LINK_MM, m.params.e);
+      m.params.f = Math.max(MIN_LINK_MM, m.params.f);
+    } else if (m.type === 'stephenson3') {
+      m.params.d2 = Math.max(MIN_LINK_MM, m.params.d2);
+      m.params.f = Math.max(MIN_LINK_MM, m.params.f);
+    }
+  }
 
-    if (paramsEqual(this.params, next)) return;
+  updateMechanism(updater: (draft: MechanismConfig) => void, recordHistory = true): void {
+    const before = recordHistory && !this.txStartSnapshot ? cloneMechanism(this.mechanism) : null;
+    const next = cloneMechanism(this.mechanism);
+    updater(next);
+    this.clampLinkLengths(next);
+
+    if (mechanismsEqual(this.mechanism, next)) return;
 
     if (before) {
       this.pushUndo(before);
     }
-    this.params = next;
+    this.mechanism = next;
     this.presetId = null;
   }
 
-  loadPreset(id: string): void {
-    const preset = getPresetById(id);
-    if (!preset) return;
-    this.commitTransaction();
-    this.pushUndo(cloneParams(this.params));
-    this.params = cloneParams(preset.params);
-    this.presetId = preset.id;
-    // Pick a sensible assembled crank angle for the loaded preset
-    const testPose = solveFourBarPose(this.params, this.theta);
+  private ensureAssembledAngle(): void {
+    const testPose = solveMechanismPose(this.mechanism, this.theta);
     if (!testPose.assembled) {
-      // Find first assembled angle
-      const sw = sweepFourBar(this.params, { numSamples: 360, mode: 'crank' });
+      const sw = sweepMechanism(this.mechanism, { numSamples: 360, mode: 'crank' });
       for (let i = 0; i < sw.sampleCount; i++) {
         if (sw.assembled[i] === 1) {
           this.theta = sw.thetas[i]!;
@@ -184,16 +265,62 @@ class StudioStore {
         }
       }
     }
+  }
+
+  setMechanismType(type: MechanismType): void {
+    if (this.mechanism.type === type) return;
+    const presets = getPresetsByType(type);
+    const first = presets[0];
+    if (!first) return;
+    this.commitTransaction();
+    this.pushUndo(cloneMechanism(this.mechanism));
+    this.mechanism = cloneMechanism(first.mechanism);
+    this.presetId = first.id;
+    this.selectedJoint = null;
+    this.ensureAssembledAngle();
     this.requestFitView();
+  }
+
+  loadPreset(id: string): void {
+    const preset = getMechanismPresetById(id);
+    if (!preset) return;
+    this.commitTransaction();
+    this.pushUndo(cloneMechanism(this.mechanism));
+    this.mechanism = cloneMechanism(preset.mechanism);
+    this.presetId = preset.id;
+    this.selectedJoint = null;
+    this.ensureAssembledAngle();
+    this.requestFitView();
+  }
+
+  toSessionDocument(): SessionDocument {
+    return serializeSession(this.mechanism, this.unit, this.currentView);
+  }
+
+  loadSession(doc: SessionDocument, recordUndo = true): void {
+    this.commitTransaction();
+    if (recordUndo) {
+      this.pushUndo(cloneMechanism(this.mechanism));
+    }
+    this.mechanism = cloneMechanism(sessionToMechanism(doc));
+    this.unit = doc.units;
+    this.presetId = null;
+    this.selectedJoint = null;
+    this.ensureAssembledAngle();
+    if (doc.view) {
+      this.pendingView = { center: [doc.view.center[0], doc.view.center[1]], zoom: doc.view.zoom };
+    } else {
+      this.requestFitView();
+    }
   }
 
   undo(): void {
     this.commitTransaction();
     if (this.undoStack.length === 0) return;
     const prev = this.undoStack[this.undoStack.length - 1]!;
-    this.redoStack = [...this.redoStack, cloneParams(this.params)];
+    this.redoStack = [...this.redoStack, cloneMechanism(this.mechanism)];
     this.undoStack = this.undoStack.slice(0, -1);
-    this.params = cloneParams(prev);
+    this.mechanism = cloneMechanism(prev);
     this.presetId = null;
   }
 
@@ -201,9 +328,9 @@ class StudioStore {
     this.commitTransaction();
     if (this.redoStack.length === 0) return;
     const next = this.redoStack[this.redoStack.length - 1]!;
-    this.undoStack = [...this.undoStack, cloneParams(this.params)];
+    this.undoStack = [...this.undoStack, cloneMechanism(this.mechanism)];
     this.redoStack = this.redoStack.slice(0, -1);
-    this.params = cloneParams(next);
+    this.mechanism = cloneMechanism(next);
     this.presetId = null;
   }
 
@@ -211,9 +338,13 @@ class StudioStore {
     this.locks = { ...this.locks, [key]: !this.locks[key] };
   }
 
-  toggleBranch(): void {
-    this.updateParams((p) => {
-      p.branch = (p.branch === 1 ? -1 : 1) as Branch;
+  setBranch(dyadIndex: 0 | 1, val: Branch): void {
+    this.updateMechanism((m) => {
+      if (m.type === 'fourbar') {
+        if (dyadIndex === 0) m.params.branch = val;
+      } else {
+        m.params.branches[dyadIndex] = val;
+      }
     });
   }
 
@@ -249,50 +380,73 @@ class StudioStore {
     return Math.max(MIN_LINK_MM, Math.round(v));
   }
 
+  private projectLocal(j1: Vec2, j2: Vec2, x: number, y: number): Vec2 | null {
+    const len = Math.hypot(j2[0] - j1[0], j2[1] - j1[1]);
+    if (len < 1e-6) return null;
+    const ex = (j2[0] - j1[0]) / len;
+    const ey = (j2[1] - j1[1]) / len;
+    const rx = x - j1[0];
+    const ry = y - j1[1];
+    let u = rx * ex + ry * ey;
+    let v = -rx * ey + ry * ex;
+    if (this.integerLengthSnap) {
+      u = Math.round(u);
+      v = Math.round(v);
+    }
+    return [u, v];
+  }
+
   /**
-   * FR-1: Drag any joint or trace point on the canvas.
-   * Respects FR-3 locks and FR-4 snapping.
+   * FR-1: Drag any joint or trace point on the canvas (4-bar, Watt II, Stephenson III).
    */
   dragJointTo(joint: JointId, worldX: number, worldY: number): void {
     const x = this.snapCoord(worldX);
     const y = this.snapCoord(worldY);
     const curPose = this.pose;
+    const m = this.mechanism;
 
     if (joint === 'O2') {
       if (this.locks.O2) return;
-      this.updateParams((p) => {
-        p.O2 = [x, y];
+      this.updateMechanism((d) => {
+        d.params.O2 = [x, y];
       });
       return;
     }
 
     if (joint === 'O4') {
       if (this.locks.O4) return;
-      this.updateParams((p) => {
-        p.O4 = [x, y];
+      this.updateMechanism((d) => {
+        d.params.O4 = [x, y];
+      });
+      return;
+    }
+
+    if (joint === 'O6') {
+      if (m.type === 'fourbar' || this.locks.O6) return;
+      this.updateMechanism((d) => {
+        if (d.type !== 'fourbar') d.params.O6 = [x, y];
       });
       return;
     }
 
     if (joint === 'A') {
-      const dx = x - this.params.O2[0];
-      const dy = y - this.params.O2[1];
+      const dx = x - m.params.O2[0];
+      const dy = y - m.params.O2[1];
       const dist = Math.hypot(dx, dy);
       if (dist < MIN_LINK_MM) return;
 
-      // Update crank angle to follow pointer
       const newTheta = normalizeAngleRad(Math.atan2(dy, dx));
       this.theta = newTheta;
 
-      // If crank length 'a' is unlocked, recompute 'a' (and 'b' if B is valid and unlocked)
       if (!this.locks.a) {
         const newA = this.snapLen(dist);
-        const newAx = this.params.O2[0] + newA * Math.cos(newTheta);
-        const newAy = this.params.O2[1] + newA * Math.sin(newTheta);
-        this.updateParams((p) => {
-          p.a = newA;
-          if (curPose.assembled && !this.locks.b) {
-            p.b = this.snapLen(Math.hypot(curPose.B[0] - newAx, curPose.B[1] - newAy));
+        const newAx = m.params.O2[0] + newA * Math.cos(newTheta);
+        const newAy = m.params.O2[1] + newA * Math.sin(newTheta);
+        const bPt = curPose.joints['B'];
+        this.updateMechanism((d) => {
+          d.params.a = newA;
+          if (bPt && Number.isFinite(bPt[0]) && !this.locks.b) {
+            d.params.b = this.snapLen(Math.hypot(bPt[0] - newAx, bPt[1] - newAy));
           }
         });
       }
@@ -300,65 +454,134 @@ class StudioStore {
     }
 
     if (joint === 'B') {
-      if (!curPose.assembled) return;
+      const aPt = curPose.joints['A'];
+      const bPt = curPose.joints['B'];
+      if (!aPt || !bPt || !Number.isFinite(bPt[0])) return;
       if (this.locks.b && this.locks.c) return;
 
-      const ax = curPose.A[0];
-      const ay = curPose.A[1];
-      const o4x = this.params.O4[0];
-      const o4y = this.params.O4[1];
+      const ax = aPt[0];
+      const ay = aPt[1];
+      const o4x = m.params.O4[0];
+      const o4y = m.params.O4[1];
 
       let targetX = x;
       let targetY = y;
-
-      // If one of b or c is locked, project pointer onto that link's circle
       if (this.locks.b && !this.locks.c) {
         const ang = Math.atan2(y - ay, x - ax);
-        targetX = ax + this.params.b * Math.cos(ang);
-        targetY = ay + this.params.b * Math.sin(ang);
+        targetX = ax + m.params.b * Math.cos(ang);
+        targetY = ay + m.params.b * Math.sin(ang);
       } else if (this.locks.c && !this.locks.b) {
         const ang = Math.atan2(y - o4y, x - o4x);
-        targetX = o4x + this.params.c * Math.cos(ang);
-        targetY = o4y + this.params.c * Math.sin(ang);
+        targetX = o4x + m.params.c * Math.cos(ang);
+        targetY = o4y + m.params.c * Math.sin(ang);
       }
 
-      const newB = this.locks.b ? this.params.b : this.snapLen(Math.hypot(targetX - ax, targetY - ay));
+      const newB = this.locks.b ? m.params.b : this.snapLen(Math.hypot(targetX - ax, targetY - ay));
       const newC = this.locks.c
-        ? this.params.c
+        ? m.params.c
         : this.snapLen(Math.hypot(targetX - o4x, targetY - o4y));
-
-      // Keep the branch consistent with the side of A->O4 that target B is on
       const cross = (o4x - ax) * (targetY - ay) - (o4y - ay) * (targetX - ax);
       const branch: Branch = cross >= 0 ? 1 : -1;
 
-      this.updateParams((p) => {
-        p.b = newB;
-        p.c = newC;
-        p.branch = branch;
+      this.updateMechanism((d) => {
+        d.params.b = newB;
+        d.params.c = newC;
+        if (d.type === 'fourbar') d.params.branch = branch;
+        else d.params.branches[0] = branch;
       });
       return;
     }
 
+    // Watt II ternary rocker point E (on O4->B)
+    if (joint === 'E' && m.type === 'watt2') {
+      if (this.locks.E) return;
+      const o4 = curPose.joints['O4'];
+      const b = curPose.joints['B'];
+      if (!o4 || !b || !Number.isFinite(b[0])) return;
+      const local = this.projectLocal(o4, b, x, y);
+      if (!local) return;
+      this.updateMechanism((d) => {
+        if (d.type === 'watt2') d.params.E = local;
+      });
+      return;
+    }
+
+    // Stephenson III coupler drive point C (on A->B)
+    if (joint === 'C' && m.type === 'stephenson3') {
+      if (this.locks.C) return;
+      const a = curPose.joints['A'];
+      const b = curPose.joints['B'];
+      if (!a || !b || !Number.isFinite(b[0])) return;
+      const local = this.projectLocal(a, b, x, y);
+      if (!local) return;
+      this.updateMechanism((d) => {
+        if (d.type === 'stephenson3') d.params.C = local;
+      });
+      return;
+    }
+
+    // Loop 2 dyad output joint: F (Watt II) or D (Stephenson III)
+    if ((joint === 'F' && m.type === 'watt2') || (joint === 'D' && m.type === 'stephenson3')) {
+      const isWatt2 = m.type === 'watt2';
+      const len1Locked = isWatt2 ? this.locks.e : this.locks.d2;
+      const len2Locked = this.locks.f;
+      if (len1Locked && len2Locked) return;
+
+      const drvPt = curPose.joints[isWatt2 ? 'E' : 'C'];
+      const o6Pt = curPose.joints['O6'];
+      if (!drvPt || !o6Pt || !Number.isFinite(drvPt[0])) return;
+
+      const curL1 = isWatt2 ? m.params.e : m.params.d2;
+      const curL2 = m.params.f;
+
+      let targetX = x;
+      let targetY = y;
+      if (len1Locked && !len2Locked) {
+        const ang = Math.atan2(y - drvPt[1], x - drvPt[0]);
+        targetX = drvPt[0] + curL1 * Math.cos(ang);
+        targetY = drvPt[1] + curL1 * Math.sin(ang);
+      } else if (len2Locked && !len1Locked) {
+        const ang = Math.atan2(y - o6Pt[1], x - o6Pt[0]);
+        targetX = o6Pt[0] + curL2 * Math.cos(ang);
+        targetY = o6Pt[1] + curL2 * Math.sin(ang);
+      }
+
+      const newL1 = len1Locked
+        ? curL1
+        : this.snapLen(Math.hypot(targetX - drvPt[0], targetY - drvPt[1]));
+      const newL2 = len2Locked
+        ? curL2
+        : this.snapLen(Math.hypot(targetX - o6Pt[0], targetY - o6Pt[1]));
+      const cross =
+        (o6Pt[0] - drvPt[0]) * (targetY - drvPt[1]) - (o6Pt[1] - drvPt[1]) * (targetX - drvPt[0]);
+      const branch2: Branch = cross >= 0 ? 1 : -1;
+
+      this.updateMechanism((d) => {
+        if (d.type === 'watt2') {
+          d.params.e = newL1;
+          d.params.f = newL2;
+          d.params.branches[1] = branch2;
+        } else if (d.type === 'stephenson3') {
+          d.params.d2 = newL1;
+          d.params.f = newL2;
+          d.params.branches[1] = branch2;
+        }
+      });
+      return;
+    }
+
+    // Trace point P (on A->B for 4-bar, E->F for Watt II, C->D for Stephenson III)
     if (joint === 'P') {
       if (this.locks.P || !curPose.assembled) return;
-      const ax = curPose.A[0];
-      const ay = curPose.A[1];
-      const bx = curPose.B[0];
-      const by = curPose.B[1];
-      const len = Math.hypot(bx - ax, by - ay);
-      if (len < 1e-6) return;
-      const ex = (bx - ax) / len;
-      const ey = (by - ay) / len;
-      const rx = x - ax;
-      const ry = y - ay;
-      let u = rx * ex + ry * ey;
-      let v = -rx * ey + ry * ex;
-      if (this.integerLengthSnap) {
-        u = Math.round(u);
-        v = Math.round(v);
-      }
-      this.updateParams((p) => {
-        p.P = [u, v];
+      const [f1, f2] =
+        m.type === 'fourbar' ? ['A', 'B'] : m.type === 'watt2' ? ['E', 'F'] : ['C', 'D'];
+      const p1 = curPose.joints[f1];
+      const p2 = curPose.joints[f2];
+      if (!p1 || !p2 || !Number.isFinite(p1[0]) || !Number.isFinite(p2[0])) return;
+      const local = this.projectLocal(p1, p2, x, y);
+      if (!local) return;
+      this.updateMechanism((d) => {
+        d.params.P = local;
       });
     }
   }

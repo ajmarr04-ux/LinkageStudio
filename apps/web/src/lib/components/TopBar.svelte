@@ -1,10 +1,54 @@
 <script lang="ts">
-  import { FOURBAR_PRESETS } from '@linkage-studio/core';
+  import { getPresetsByType, type MechanismType } from '@linkage-studio/core';
   import { studio } from '../state/studio.svelte.js';
+  import { buildShareUrl } from '../io/shareLink.js';
+  import { copyTextToClipboard, downloadTextFile } from '../io/download.js';
+  import ExportMenu from './ExportMenu.svelte';
+  import SavesMenu from './SavesMenu.svelte';
+
+  const typePresets = $derived(getPresetsByType(studio.mechanism.type));
+
+  function handleMechanismChange(e: Event) {
+    const val = (e.currentTarget as HTMLSelectElement).value as MechanismType;
+    studio.setMechanismType(val);
+  }
 
   function handlePresetChange(e: Event) {
     const val = (e.currentTarget as HTMLSelectElement).value;
     if (val) studio.loadPreset(val);
+  }
+
+  async function handleShareLink() {
+    try {
+      const doc = studio.toSessionDocument();
+      const { url, tooLong, byteLength } = await buildShareUrl(doc);
+      if (tooLong) {
+        downloadTextFile(
+          `linkage-${studio.mechanism.type}.json`,
+          JSON.stringify(doc, null, 2) + '\n',
+          'application/json',
+        );
+        studio.showNotice(
+          `Share link exceeded 8 kB (${byteLength} B) — downloaded JSON instead`,
+          'warning',
+          5000,
+        );
+        return;
+      }
+      window.history.replaceState(null, '', url);
+      const copied = await copyTextToClipboard(url);
+      studio.showNotice(
+        copied
+          ? `Share link copied (${url.split('#')[1]?.length ?? 0} chars)`
+          : 'Share link updated in address bar',
+        'success',
+      );
+    } catch (err) {
+      studio.showNotice(
+        `Failed to create share link: ${err instanceof Error ? err.message : 'unknown error'}`,
+        'error',
+      );
+    }
   }
 </script>
 
@@ -43,10 +87,15 @@
 
     <label class="control-inline">
       <span class="label">Mechanism</span>
-      <select aria-label="Mechanism type" value="fourbar">
+      <select
+        id="mechanism-select"
+        aria-label="Mechanism type"
+        value={studio.mechanism.type}
+        onchange={handleMechanismChange}
+      >
         <option value="fourbar">4-Bar</option>
-        <option value="watt2" disabled>Watt II (M2)</option>
-        <option value="stephenson3" disabled>Stephenson III (M2)</option>
+        <option value="watt2">Watt II (6-Bar)</option>
+        <option value="stephenson3">Stephenson III (6-Bar)</option>
       </select>
     </label>
 
@@ -59,7 +108,7 @@
         onchange={handlePresetChange}
       >
         <option value="" disabled>Custom</option>
-        {#each FOURBAR_PRESETS as preset (preset.id)}
+        {#each typePresets as preset (preset.id)}
           <option value={preset.id}>{preset.name}</option>
         {/each}
       </select>
@@ -111,6 +160,21 @@
       </button>
     </div>
 
+    <div class="divider"></div>
+
+    <button
+      type="button"
+      id="btn-share-link"
+      class="btn-top"
+      onclick={handleShareLink}
+      title="Copy compressed shareable URL"
+    >
+      Share
+    </button>
+
+    <SavesMenu />
+    <ExportMenu />
+
     <button
       type="button"
       id="btn-theme"
@@ -128,7 +192,7 @@
   .group {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
   }
 
   .brand {
@@ -172,6 +236,14 @@
     border: 1px solid var(--border);
     background: var(--bg-surface);
     font-size: 12px;
+  }
+
+  .btn-top {
+    height: 28px;
+    padding: 0 10px;
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
   }
 
   .soon {

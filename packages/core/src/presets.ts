@@ -1,7 +1,7 @@
-import type { FourBarPreset } from './types.js';
+import type { FourBarPreset, MechanismPreset, MechanismType } from './types.js';
 
 /**
- * FR-6: Built-in 4-bar presets for Milestone 1.
+ * FR-6: Built-in 4-bar presets (kept for backward compatibility).
  */
 export const FOURBAR_PRESETS: FourBarPreset[] = [
   {
@@ -83,6 +83,118 @@ export const FOURBAR_PRESETS: FourBarPreset[] = [
   },
 ];
 
+/**
+ * FR-6: Unified preset catalog across 4-bar, Watt II, and Stephenson III mechanisms.
+ */
+export const MECHANISM_PRESETS: MechanismPreset[] = [
+  ...FOURBAR_PRESETS.map((p): MechanismPreset => ({
+    id: p.id,
+    name: p.name,
+    description: p.description,
+    mechanism: { type: 'fourbar', params: p.params },
+  })),
+  {
+    id: 'watt2-series',
+    name: 'Watt II — Series 6-Bar',
+    description:
+      'Two 4-bar loops in series driven by ternary rocker O₄BE with full 360° crank rotation.',
+    mechanism: {
+      type: 'watt2',
+      params: {
+        O2: [0, 0],
+        O4: [80, 0],
+        O6: [155, 10],
+        a: 25,
+        b: 70,
+        c: 60,
+        E: [35, -30],
+        e: 75,
+        f: 65,
+        P: [38, 28],
+        branches: [1, 1],
+        theta0: 0,
+      },
+    },
+  },
+  {
+    id: 'watt2-dwell',
+    name: 'Watt II — Dwell Output',
+    description:
+      'Watt II linkage tuned for an extended dwell-like motion at the output coupler.',
+    mechanism: {
+      type: 'watt2',
+      params: {
+        O2: [0, 0],
+        O4: [75, 0],
+        O6: [150, -15],
+        a: 22,
+        b: 68,
+        c: 58,
+        E: [42, -22],
+        e: 68,
+        f: 58,
+        P: [34, 34],
+        branches: [1, -1],
+        theta0: 0,
+      },
+    },
+  },
+  {
+    id: 'stephenson3-path',
+    name: 'Stephenson III — Path Generator',
+    description:
+      '4-bar coupler point C drives secondary dyad C–D–O₆ with full 360° crank rotation.',
+    mechanism: {
+      type: 'stephenson3',
+      params: {
+        O2: [0, 0],
+        O4: [80, 0],
+        O6: [130, 30],
+        a: 25,
+        b: 70,
+        c: 60,
+        C: [35, 25],
+        d2: 85,
+        f: 80,
+        P: [40, 26],
+        branches: [1, 1],
+        theta0: 0,
+      },
+    },
+  },
+  {
+    id: 'stephenson3-limit',
+    name: 'Stephenson III — Loop 2 Limit',
+    description:
+      'Loop 1 rotates 360° while the secondary dyad C–D–O₆ hits an assembly limit over part of the cycle.',
+    mechanism: {
+      type: 'stephenson3',
+      params: {
+        O2: [0, 0],
+        O4: [80, 0],
+        O6: [140, 20],
+        a: 25,
+        b: 70,
+        c: 60,
+        C: [35, 25],
+        d2: 75,
+        f: 60,
+        P: [36, 22],
+        branches: [1, 1],
+        theta0: 0,
+      },
+    },
+  },
+];
+
 export function getPresetById(id: string): FourBarPreset | undefined {
   return FOURBAR_PRESETS.find((p) => p.id === id);
+}
+
+export function getMechanismPresetById(id: string): MechanismPreset | undefined {
+  return MECHANISM_PRESETS.find((p) => p.id === id);
+}
+
+export function getPresetsByType(type: MechanismType): MechanismPreset[] {
+  return MECHANISM_PRESETS.filter((p) => p.mechanism.type === type);
 }

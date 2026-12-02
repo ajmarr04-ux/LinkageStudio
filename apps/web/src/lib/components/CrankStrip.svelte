@@ -17,17 +17,16 @@
     }
   }
 
-  /** Convert angle ranges [0, 2pi) into CSS percentage segments for the scrubber track */
   const unassembledSegments = $derived.by(() => {
-    const segs: Array<{ left: number; width: number }> = [];
+    const segs: Array<{ left: number; width: number; failedDyad: 1 | 2 }> = [];
     for (const r of studio.diagnostics.unassembledRanges) {
       const s = (r.start / TWO_PI) * 100;
       const e = (r.end / TWO_PI) * 100;
       if (e <= 100) {
-        segs.push({ left: s, width: Math.max(0.5, e - s) });
+        segs.push({ left: s, width: Math.max(0.5, e - s), failedDyad: r.failedDyad });
       } else {
-        segs.push({ left: s, width: 100 - s });
-        segs.push({ left: 0, width: e - 100 });
+        segs.push({ left: s, width: 100 - s, failedDyad: r.failedDyad });
+        segs.push({ left: 0, width: e - 100, failedDyad: r.failedDyad });
       }
     }
     return segs;
@@ -38,6 +37,7 @@
       pct: (dp.theta / TWO_PI) * 100,
       deg: radToDeg(dp.theta).toFixed(1),
       kind: dp.kind,
+      loop: dp.dyadIndex + 1,
     })),
   );
 </script>
@@ -83,10 +83,16 @@
         θ = {thetaDeg.toFixed(1)}°
       </span>
       {#if !studio.pose.assembled}
-        <span class="badge badge-danger">Unassembled at θ</span>
+        <span class="badge badge-danger" id="crank-unassembled-badge">
+          {studio.pose.failedDyad === 1 ? 'Loop 2 unassembled at θ' : 'Loop 1 unassembled at θ'}
+        </span>
+      {:else if studio.pose.mu.length === 1}
+        <span class="mu-readout mono">
+          μ = {radToDeg(studio.pose.mu[0]!).toFixed(1)}°
+        </span>
       {:else}
         <span class="mu-readout mono">
-          μ = {radToDeg(studio.pose.mu).toFixed(1)}°
+          μ₁ = {radToDeg(studio.pose.mu[0]!).toFixed(1)}° · μ₂ = {radToDeg(studio.pose.mu[1]!).toFixed(1)}°
         </span>
       {/if}
     </div>
@@ -96,15 +102,19 @@
         {#each unassembledSegments as seg, idx (idx)}
           <div
             class="track-unassembled"
+            class:loop2={seg.failedDyad === 2}
             style="left: {seg.left}%; width: {seg.width}%"
-            title="Unassembled crank range"
+            title={seg.failedDyad === 2
+              ? 'Loop 2 unassembled crank range'
+              : 'Loop 1 unassembled crank range'}
           ></div>
         {/each}
         {#each deadPointPercents as dp, idx (idx)}
           <div
             class="track-deadpoint"
+            class:loop2={dp.loop === 2}
             style="left: {dp.pct}%"
-            title="Limit position ({dp.kind}) at {dp.deg}°"
+            title="Loop {dp.loop} limit ({dp.kind}) at {dp.deg}°"
           ></div>
         {/each}
       </div>
@@ -122,21 +132,20 @@
     </div>
   </div>
 
-  <label class="rpm-control">
-    <span class="rpm-label">Speed</span>
+  <div class="rpm-control">
+    <label for="input-rpm">Speed</label>
     <input
-      id="rpm-input"
+      id="input-rpm"
       type="number"
       class="mono"
       min="-180"
       max="180"
       step="5"
       value={studio.rpm}
-      oninput={handleRpmInput}
-      aria-label="Crank speed in RPM"
+      onchange={handleRpmInput}
     />
     <span class="rpm-unit">rpm</span>
-  </label>
+  </div>
 </footer>
 
 <style>
@@ -144,13 +153,14 @@
     display: flex;
     align-items: center;
     gap: 5px;
+    flex-shrink: 0;
   }
 
   .play-btn {
     width: 34px;
     height: 28px;
     padding: 0;
-    font-size: 12px;
+    font-size: 11px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -191,9 +201,10 @@
     position: absolute;
     left: 0;
     right: 0;
-    height: 6px;
-    border-radius: 3px;
-    background: var(--border);
+    height: 8px;
+    border-radius: 4px;
+    background: var(--bg-surface-subtle);
+    border: 1px solid var(--border);
     overflow: hidden;
     pointer-events: none;
   }
@@ -204,50 +215,66 @@
     bottom: 0;
     background: repeating-linear-gradient(
       -45deg,
-      var(--danger-soft),
-      var(--danger-soft) 4px,
-      var(--danger) 4px,
-      var(--danger) 5px
+      rgba(190, 18, 60, 0.25),
+      rgba(190, 18, 60, 0.25) 4px,
+      rgba(190, 18, 60, 0.1) 4px,
+      rgba(190, 18, 60, 0.1) 8px
     );
-    opacity: 0.75;
+  }
+
+  .track-unassembled.loop2 {
+    background: repeating-linear-gradient(
+      -45deg,
+      rgba(180, 83, 9, 0.34),
+      rgba(180, 83, 9, 0.34) 4px,
+      rgba(180, 83, 9, 0.12) 4px,
+      rgba(180, 83, 9, 0.12) 8px
+    );
   }
 
   .track-deadpoint {
     position: absolute;
-    top: -1px;
-    bottom: -1px;
+    top: 0;
+    bottom: 0;
     width: 2px;
-    background: var(--warning);
+    background: var(--danger);
     transform: translateX(-1px);
+  }
+
+  .track-deadpoint.loop2 {
+    background: var(--warning);
   }
 
   .track-container input[type='range'] {
     position: relative;
-    z-index: 2;
-    margin: 0;
+    z-index: 1;
+    width: 100%;
     background: transparent;
+    margin: 0;
   }
 
   .rpm-control {
     display: flex;
     align-items: center;
-    gap: 6px;
-  }
-
-  .rpm-label,
-  .rpm-unit {
-    font-size: 11px;
-    color: var(--text-muted);
+    gap: 5px;
+    flex-shrink: 0;
+    font-size: 12px;
+    color: var(--text-secondary);
   }
 
   .rpm-control input {
-    width: 58px;
-    height: 26px;
+    width: 56px;
+    height: 28px;
     padding: 0 6px;
     text-align: right;
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     background: var(--bg-surface);
     font-size: 12px;
+  }
+
+  .rpm-unit {
+    font-size: 11px;
+    color: var(--text-muted);
   }
 </style>

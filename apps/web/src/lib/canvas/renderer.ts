@@ -1,12 +1,14 @@
 import {
+  getMechanismTopology,
   mmToDisplay,
   radToDeg,
-  solveFourBarPose,
+  solveMechanismPose,
   TWO_PI,
   type Bounds2D,
-  type FourBarParams,
-  type FourBarPose,
-  type SweepResult,
+  type MechanismConfig,
+  type MechanismJointId,
+  type MechanismPose,
+  type MechanismSweepResult,
   type Unit,
 } from '@linkage-studio/core';
 import type { JointId, ParamLocks } from '../state/studio.svelte.js';
@@ -14,14 +16,14 @@ import { computeGridSpacingMm, worldToScreen, type Camera } from './camera.js';
 
 export type HoverTarget =
   | { kind: 'joint'; id: JointId; x: number; y: number }
-  | { kind: 'link'; id: 'ground' | 'crank' | 'coupler' | 'rocker'; lengthMm: number }
+  | { kind: 'link'; id: string; label: string; lengthMm: number }
   | { kind: 'curve'; thetaRad: number; x: number; y: number }
   | null;
 
 export interface RenderScene {
-  params: FourBarParams;
-  pose: FourBarPose;
-  sweep: SweepResult;
+  mechanism: MechanismConfig;
+  pose: MechanismPose;
+  sweep: MechanismSweepResult;
   footprint: Bounds2D | null;
   locks: ParamLocks;
   unit: Unit;
@@ -44,21 +46,25 @@ interface Palette {
   rulerBorder: string;
   rulerText: string;
   footprint: string;
-  jointPathA: string;
-  jointPathB: string;
+  jointPath1: string;
+  jointPath2: string;
+  jointPath3: string;
   ghostLink: string;
   curve: string;
   curveTick: string;
   groundLine: string;
   crank: string;
-  couplerFill: string;
-  couplerStroke: string;
-  rocker: string;
+  coupler1Fill: string;
+  coupler1Stroke: string;
+  rocker1Fill: string;
+  rocker1: string;
+  coupler2Fill: string;
+  coupler2Stroke: string;
+  rocker2: string;
   jointFill: string;
   jointStroke: string;
   jointHover: string;
   tracePoint: string;
-  labelBg: string;
   labelText: string;
   lockBadge: string;
 }
@@ -72,21 +78,25 @@ const LIGHT_PALETTE: Palette = {
   rulerBorder: '#d8dfe8',
   rulerText: '#475569',
   footprint: 'rgba(71, 85, 105, 0.45)',
-  jointPathA: 'rgba(29, 78, 216, 0.24)',
-  jointPathB: 'rgba(15, 118, 110, 0.28)',
-  ghostLink: 'rgba(100, 116, 139, 0.18)',
+  jointPath1: 'rgba(29, 78, 216, 0.24)',
+  jointPath2: 'rgba(15, 118, 110, 0.26)',
+  jointPath3: 'rgba(109, 40, 217, 0.24)',
+  ghostLink: 'rgba(100, 116, 139, 0.16)',
   curve: '#d94626',
   curveTick: '#9a2e16',
   groundLine: 'rgba(71, 85, 105, 0.45)',
   crank: '#1d4ed8',
-  couplerFill: 'rgba(29, 78, 216, 0.09)',
-  couplerStroke: '#334155',
-  rocker: '#0f766e',
+  coupler1Fill: 'rgba(29, 78, 216, 0.09)',
+  coupler1Stroke: '#334155',
+  rocker1Fill: 'rgba(15, 118, 110, 0.10)',
+  rocker1: '#0f766e',
+  coupler2Fill: 'rgba(109, 40, 217, 0.09)',
+  coupler2Stroke: '#6d28d9',
+  rocker2: '#b45309',
   jointFill: '#ffffff',
   jointStroke: '#1e293b',
   jointHover: '#1d4ed8',
   tracePoint: '#d94626',
-  labelBg: 'rgba(255, 255, 255, 0.88)',
   labelText: '#0f172a',
   lockBadge: '#b45309',
 };
@@ -100,26 +110,68 @@ const DARK_PALETTE: Palette = {
   rulerBorder: '#2c3747',
   rulerText: '#9fb0c7',
   footprint: 'rgba(148, 163, 184, 0.35)',
-  jointPathA: 'rgba(59, 130, 246, 0.28)',
-  jointPathB: 'rgba(45, 212, 191, 0.28)',
-  ghostLink: 'rgba(148, 163, 184, 0.16)',
+  jointPath1: 'rgba(59, 130, 246, 0.28)',
+  jointPath2: 'rgba(45, 212, 191, 0.28)',
+  jointPath3: 'rgba(167, 139, 250, 0.28)',
+  ghostLink: 'rgba(148, 163, 184, 0.15)',
   curve: '#f97316',
   curveTick: '#fdba74',
   groundLine: 'rgba(148, 163, 184, 0.38)',
   crank: '#3b82f6',
-  couplerFill: 'rgba(59, 130, 246, 0.14)',
-  couplerStroke: '#cbd5e1',
-  rocker: '#2dd4bf',
+  coupler1Fill: 'rgba(59, 130, 246, 0.14)',
+  coupler1Stroke: '#cbd5e1',
+  rocker1Fill: 'rgba(45, 212, 191, 0.13)',
+  rocker1: '#2dd4bf',
+  coupler2Fill: 'rgba(167, 139, 250, 0.14)',
+  coupler2Stroke: '#a78bfa',
+  rocker2: '#f59e0b',
   jointFill: '#1b222c',
   jointStroke: '#e2e8f0',
   jointHover: '#60a5fa',
   tracePoint: '#f97316',
-  labelBg: 'rgba(27, 34, 44, 0.88)',
   labelText: '#edf2f7',
   lockBadge: '#fbbf24',
 };
 
 const RULER_SIZE = 22;
+
+const JOINT_DISPLAY_LABELS: Record<MechanismJointId, string> = {
+  O2: 'O₂',
+  O4: 'O₄',
+  O6: 'O₆',
+  A: 'A',
+  B: 'B',
+  C: 'C',
+  D: 'D',
+  E: 'E',
+  F: 'F',
+  P: 'P',
+};
+
+function isJointLocked(jid: MechanismJointId, locks: ParamLocks): boolean {
+  switch (jid) {
+    case 'O2':
+      return locks.O2;
+    case 'O4':
+      return locks.O4;
+    case 'O6':
+      return locks.O6;
+    case 'A':
+      return locks.a;
+    case 'B':
+      return locks.b && locks.c;
+    case 'E':
+      return locks.E;
+    case 'C':
+      return locks.C;
+    case 'F':
+      return locks.e && locks.f;
+    case 'D':
+      return locks.d2 && locks.f;
+    case 'P':
+      return locks.P;
+  }
+}
 
 function formatRulerValue(mm: number, unit: Unit): string {
   const val = mmToDisplay(mm, unit);
@@ -141,7 +193,6 @@ function drawGroundSymbol(
   ctx.fillStyle = color;
   ctx.lineWidth = 1.5;
 
-  // Base triangle pointing up to pivot
   ctx.beginPath();
   ctx.moveTo(sx, sy);
   ctx.lineTo(sx - 9, sy + 13);
@@ -149,7 +200,6 @@ function drawGroundSymbol(
   ctx.closePath();
   ctx.stroke();
 
-  // Ground line & hatch marks
   ctx.beginPath();
   ctx.moveTo(sx - 12, sy + 13);
   ctx.lineTo(sx + 12, sy + 13);
@@ -170,6 +220,7 @@ export function renderCanvas(
 ): void {
   const pal = scene.theme === 'dark' ? DARK_PALETTE : LIGHT_PALETTE;
   const toScr = (wx: number, wy: number) => worldToScreen(cam, wx, wy, width, height);
+  const topo = getMechanismTopology(scene.mechanism.type);
 
   // 1. Background
   ctx.fillStyle = pal.bg;
@@ -182,7 +233,6 @@ export function renderCanvas(
   const bottomW = cam.cy - (height * 0.5) / cam.zoom;
   const topW = cam.cy + (height * 0.5) / cam.zoom;
 
-  // Minor lines
   ctx.strokeStyle = pal.gridMinor;
   ctx.lineWidth = 1;
   ctx.beginPath();
@@ -202,7 +252,6 @@ export function renderCanvas(
   }
   ctx.stroke();
 
-  // Major lines
   ctx.strokeStyle = pal.gridMajor;
   ctx.beginPath();
   const startMajorX = Math.floor(leftW / majorMm) * majorMm;
@@ -251,37 +300,33 @@ export function renderCanvas(
   // 4. Optional other joint paths (FR-7)
   if (scene.showJointPaths) {
     const sw = scene.sweep;
-    // Joint A path
+    const pathColors = [pal.jointPath1, pal.jointPath2, pal.jointPath3, pal.jointPath2];
+    const otherJoints = topo.movingJoints.filter((j) => j !== 'P');
     ctx.save();
-    ctx.strokeStyle = pal.jointPathA;
     ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    for (let i = 0; i < sw.sampleCount; i++) {
-      const [sx, sy] = toScr(sw.ax[i]!, sw.ay[i]!);
-      if (i === 0) ctx.moveTo(sx, sy);
-      else ctx.lineTo(sx, sy);
-    }
-    if (sw.mode === 'crank') ctx.closePath();
-    ctx.stroke();
-
-    // Joint B path (only assembled)
-    ctx.strokeStyle = pal.jointPathB;
-    ctx.beginPath();
-    let drawing = false;
-    for (let i = 0; i < sw.sampleCount; i++) {
-      if (sw.assembled[i] === 1) {
-        const [sx, sy] = toScr(sw.bx[i]!, sw.by[i]!);
-        if (!drawing) {
-          ctx.moveTo(sx, sy);
-          drawing = true;
+    otherJoints.forEach((jid, idx) => {
+      const tr = sw.jointTracks[jid];
+      if (!tr) return;
+      ctx.strokeStyle = pathColors[idx % pathColors.length]!;
+      ctx.beginPath();
+      let drawing = false;
+      for (let i = 0; i < sw.sampleCount; i++) {
+        const wx = tr.x[i]!;
+        const wy = tr.y[i]!;
+        if (Number.isFinite(wx) && Number.isFinite(wy)) {
+          const [sx, sy] = toScr(wx, wy);
+          if (!drawing) {
+            ctx.moveTo(sx, sy);
+            drawing = true;
+          } else {
+            ctx.lineTo(sx, sy);
+          }
         } else {
-          ctx.lineTo(sx, sy);
+          drawing = false;
         }
-      } else {
-        drawing = false;
       }
-    }
-    ctx.stroke();
+      ctx.stroke();
+    });
     ctx.restore();
   }
 
@@ -289,26 +334,36 @@ export function renderCanvas(
   if (scene.ghostCount > 0) {
     ctx.save();
     ctx.strokeStyle = pal.ghostLink;
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.4;
     const count = Math.min(24, Math.max(1, scene.ghostCount));
     for (let i = 0; i < count; i++) {
-      const gTheta = scene.params.theta0 + (i * TWO_PI) / count;
-      const gPose = solveFourBarPose(scene.params, gTheta);
+      const gTheta = scene.mechanism.params.theta0 + (i * TWO_PI) / count;
+      const gPose = solveMechanismPose(scene.mechanism, gTheta);
       if (!gPose.assembled) continue;
-      const [o2x, o2y] = toScr(gPose.O2[0], gPose.O2[1]);
-      const [o4x, o4y] = toScr(gPose.O4[0], gPose.O4[1]);
-      const [ax, ay] = toScr(gPose.A[0], gPose.A[1]);
-      const [bx, by] = toScr(gPose.B[0], gPose.B[1]);
-      const [px, py] = toScr(gPose.P[0], gPose.P[1]);
 
       ctx.beginPath();
-      ctx.moveTo(o2x, o2y);
-      ctx.lineTo(ax, ay);
-      ctx.lineTo(bx, by);
-      ctx.lineTo(o4x, o4y);
-      ctx.moveTo(ax, ay);
-      ctx.lineTo(px, py);
-      ctx.lineTo(bx, by);
+      for (const link of topo.links) {
+        if (link.group === 'ground') continue;
+        const p1 = gPose.joints[link.j1];
+        const p2 = gPose.joints[link.j2];
+        if (!p1 || !p2) continue;
+        const [x1, y1] = toScr(p1[0], p1[1]);
+        const [x2, y2] = toScr(p2[0], p2[1]);
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+      }
+      for (const tri of topo.triangles) {
+        const p1 = gPose.joints[tri.j1];
+        const p2 = gPose.joints[tri.j2];
+        const p3 = gPose.joints[tri.j3];
+        if (!p1 || !p2 || !p3) continue;
+        const [x1, y1] = toScr(p1[0], p1[1]);
+        const [x2, y2] = toScr(p2[0], p2[1]);
+        const [x3, y3] = toScr(p3[0], p3[1]);
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x3, y3);
+        ctx.lineTo(x2, y2);
+      }
       ctx.stroke();
     }
     ctx.restore();
@@ -369,11 +424,9 @@ export function renderCanvas(
       const nx = -ty / tLen;
       const ny = tx / tLen;
 
-      // Perpendicular tick
       ctx.moveTo(sx - nx * 4, sy - ny * 4);
       ctx.lineTo(sx + nx * 4, sy + ny * 4);
 
-      // Draw a direction arrowhead on a well-spaced sample
       if (!arrowDrawn && i >= stepSamples && tLen > 0.3) {
         arrowDrawn = true;
         const ux = tx / tLen;
@@ -383,8 +436,14 @@ export function renderCanvas(
         ctx.fillStyle = pal.curve;
         ctx.beginPath();
         ctx.moveTo(sx + ux * aSize, sy + uy * aSize);
-        ctx.lineTo(sx - ux * aSize * 0.6 + nx * aSize * 0.65, sy - uy * aSize * 0.6 + ny * aSize * 0.65);
-        ctx.lineTo(sx - ux * aSize * 0.6 - nx * aSize * 0.65, sy - uy * aSize * 0.6 - ny * aSize * 0.65);
+        ctx.lineTo(
+          sx - ux * aSize * 0.6 + nx * aSize * 0.65,
+          sy - uy * aSize * 0.6 + ny * aSize * 0.65,
+        );
+        ctx.lineTo(
+          sx - ux * aSize * 0.6 - nx * aSize * 0.65,
+          sy - uy * aSize * 0.6 - ny * aSize * 0.65,
+        );
         ctx.closePath();
         ctx.fill();
         ctx.restore();
@@ -395,116 +454,156 @@ export function renderCanvas(
   ctx.restore();
 
   // 7. Linkage geometry at current pose
-  const { pose, params } = scene;
-  const [o2x, o2y] = toScr(pose.O2[0], pose.O2[1]);
-  const [o4x, o4y] = toScr(pose.O4[0], pose.O4[1]);
-  const [ax, ay] = toScr(pose.A[0], pose.A[1]);
+  const { pose, mechanism } = scene;
 
-  // Ground link dashed line
+  // Ground lines
   ctx.save();
   ctx.strokeStyle = pal.groundLine;
-  ctx.lineWidth = scene.hover?.kind === 'link' && scene.hover.id === 'ground' ? 3 : 1.5;
   ctx.setLineDash([5, 5]);
-  ctx.beginPath();
-  ctx.moveTo(o2x, o2y);
-  ctx.lineTo(o4x, o4y);
-  ctx.stroke();
+  for (const link of topo.links) {
+    if (link.group !== 'ground') continue;
+    const p1 = pose.joints[link.j1];
+    const p2 = pose.joints[link.j2];
+    if (!p1 || !p2) continue;
+    const [x1, y1] = toScr(p1[0], p1[1]);
+    const [x2, y2] = toScr(p2[0], p2[1]);
+    ctx.lineWidth = scene.hover?.kind === 'link' && scene.hover.id === link.id ? 3 : 1.5;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+  }
   ctx.restore();
 
   // Ground pivot symbols
-  drawGroundSymbol(ctx, o2x, o2y, pal.jointStroke);
-  drawGroundSymbol(ctx, o4x, o4y, pal.jointStroke);
+  for (const gId of topo.groundJoints) {
+    const pt = pose.joints[gId];
+    if (!pt) continue;
+    const [gx, gy] = toScr(pt[0], pt[1]);
+    drawGroundSymbol(ctx, gx, gy, pal.jointStroke);
+  }
 
-  // Crank O2 -> A (always drawn even if dyad fails to assemble)
-  ctx.save();
-  ctx.strokeStyle = pal.crank;
-  ctx.lineWidth = scene.hover?.kind === 'link' && scene.hover.id === 'crank' ? 5.5 : 4;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(o2x, o2y);
-  ctx.lineTo(ax, ay);
-  ctx.stroke();
-  ctx.restore();
+  // Ternary / rigid coupler triangles (drawn underneath primary bars)
+  for (const tri of topo.triangles) {
+    const p1 = pose.joints[tri.j1];
+    const p2 = pose.joints[tri.j2];
+    const p3 = pose.joints[tri.j3];
+    if (!p1 || !p2 || !p3 || !Number.isFinite(p1[0]) || !Number.isFinite(p2[0]) || !Number.isFinite(p3[0])) {
+      continue;
+    }
+    const [x1, y1] = toScr(p1[0], p1[1]);
+    const [x2, y2] = toScr(p2[0], p2[1]);
+    const [x3, y3] = toScr(p3[0], p3[1]);
 
-  if (pose.assembled) {
-    const [bx, by] = toScr(pose.B[0], pose.B[1]);
-    const [px, py] = toScr(pose.P[0], pose.P[1]);
-
-    // Coupler rigid body triangle A-B-P
     ctx.save();
-    ctx.fillStyle = pal.couplerFill;
-    ctx.strokeStyle = pal.couplerStroke;
-    ctx.lineWidth = scene.hover?.kind === 'link' && scene.hover.id === 'coupler' ? 3 : 2;
+    ctx.fillStyle =
+      tri.group === 'rocker1'
+        ? pal.rocker1Fill
+        : tri.group === 'coupler2'
+          ? pal.coupler2Fill
+          : pal.coupler1Fill;
+    ctx.strokeStyle =
+      tri.group === 'rocker1'
+        ? pal.rocker1
+        : tri.group === 'coupler2'
+          ? pal.coupler2Stroke
+          : pal.coupler1Stroke;
+    ctx.lineWidth = 1.8;
     ctx.lineJoin = 'round';
     ctx.beginPath();
-    ctx.moveTo(ax, ay);
-    ctx.lineTo(bx, by);
-    ctx.lineTo(px, py);
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.lineTo(x3, y3);
     ctx.closePath();
     ctx.fill();
-    ctx.stroke();
-
-    // Emphasize main coupler bar A-B
-    ctx.lineWidth = scene.hover?.kind === 'link' && scene.hover.id === 'coupler' ? 5 : 3.5;
-    ctx.beginPath();
-    ctx.moveTo(ax, ay);
-    ctx.lineTo(bx, by);
-    ctx.stroke();
-    ctx.restore();
-
-    // Rocker O4 -> B
-    ctx.save();
-    ctx.strokeStyle = pal.rocker;
-    ctx.lineWidth = scene.hover?.kind === 'link' && scene.hover.id === 'rocker' ? 5.5 : 4;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(o4x, o4y);
-    ctx.lineTo(bx, by);
-    ctx.stroke();
-    ctx.restore();
-
-    // Moving joints B and trace point P
-    drawJointPin(ctx, bx, by, 'B', pal, {
-      hovered: scene.hover?.kind === 'joint' && scene.hover.id === 'B',
-      active: scene.draggingJoint === 'B' || scene.selectedJoint === 'B',
-      locked: scene.locks.b && scene.locks.c,
-    });
-    drawTracePoint(ctx, px, py, pal, {
-      hovered: scene.hover?.kind === 'joint' && scene.hover.id === 'P',
-      active: scene.draggingJoint === 'P' || scene.selectedJoint === 'P',
-      locked: scene.locks.P,
-    });
-  } else {
-    // Draw unreachable indicator ring around A and O4
-    ctx.save();
-    ctx.strokeStyle = 'rgba(225, 29, 72, 0.45)';
-    ctx.lineWidth = 1.25;
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    ctx.arc(ax, ay, params.b * cam.zoom, 0, TWO_PI);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(o4x, o4y, params.c * cam.zoom, 0, TWO_PI);
     ctx.stroke();
     ctx.restore();
   }
 
-  // Ground pivots & Crank tip A
-  drawJointPin(ctx, o2x, o2y, 'O₂', pal, {
-    hovered: scene.hover?.kind === 'joint' && scene.hover.id === 'O2',
-    active: scene.draggingJoint === 'O2' || scene.selectedJoint === 'O2',
-    locked: scene.locks.O2,
-  });
-  drawJointPin(ctx, o4x, o4y, 'O₄', pal, {
-    hovered: scene.hover?.kind === 'joint' && scene.hover.id === 'O4',
-    active: scene.draggingJoint === 'O4' || scene.selectedJoint === 'O4',
-    locked: scene.locks.O4,
-  });
-  drawJointPin(ctx, ax, ay, 'A', pal, {
-    hovered: scene.hover?.kind === 'joint' && scene.hover.id === 'A',
-    active: scene.draggingJoint === 'A' || scene.selectedJoint === 'A',
-    locked: scene.locks.a,
-  });
+  // Primary bars
+  const groupColor: Record<string, string> = {
+    crank: pal.crank,
+    coupler1: pal.coupler1Stroke,
+    rocker1: pal.rocker1,
+    coupler2: pal.coupler2Stroke,
+    rocker2: pal.rocker2,
+  };
+  for (const link of topo.links) {
+    if (link.group === 'ground') continue;
+    const p1 = pose.joints[link.j1];
+    const p2 = pose.joints[link.j2];
+    if (!p1 || !p2 || !Number.isFinite(p1[0]) || !Number.isFinite(p2[0])) continue;
+    const [x1, y1] = toScr(p1[0], p1[1]);
+    const [x2, y2] = toScr(p2[0], p2[1]);
+
+    ctx.save();
+    ctx.strokeStyle = groupColor[link.group] ?? pal.coupler1Stroke;
+    const hovered = scene.hover?.kind === 'link' && scene.hover.id === link.id;
+    ctx.lineWidth = hovered ? 5.5 : 3.8;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Unassembled dyad indicator circles (User Story 3)
+  if (!pose.assembled) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(225, 29, 72, 0.45)';
+    ctx.lineWidth = 1.25;
+    ctx.setLineDash([4, 4]);
+
+    if (pose.failedDyad === 0) {
+      const aPt = pose.joints['A'];
+      const o4Pt = pose.joints['O4'];
+      if (aPt && o4Pt) {
+        const [ax, ay] = toScr(aPt[0], aPt[1]);
+        const [o4x, o4y] = toScr(o4Pt[0], o4Pt[1]);
+        ctx.beginPath();
+        ctx.arc(ax, ay, mechanism.params.b * cam.zoom, 0, TWO_PI);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(o4x, o4y, mechanism.params.c * cam.zoom, 0, TWO_PI);
+        ctx.stroke();
+      }
+    } else if (pose.failedDyad === 1 && mechanism.type !== 'fourbar') {
+      const drvId = mechanism.type === 'watt2' ? 'E' : 'C';
+      const drvPt = pose.joints[drvId];
+      const o6Pt = pose.joints['O6'];
+      const L1 = mechanism.type === 'watt2' ? mechanism.params.e : mechanism.params.d2;
+      const L2 = mechanism.params.f;
+      if (drvPt && o6Pt && Number.isFinite(drvPt[0])) {
+        const [dx, dy] = toScr(drvPt[0], drvPt[1]);
+        const [o6x, o6y] = toScr(o6Pt[0], o6Pt[1]);
+        ctx.beginPath();
+        ctx.arc(dx, dy, L1 * cam.zoom, 0, TWO_PI);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(o6x, o6y, L2 * cam.zoom, 0, TWO_PI);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  // Joints & trace point
+  for (const jid of topo.allJoints) {
+    const pt = pose.joints[jid];
+    if (!pt || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) continue;
+    const [sx, sy] = toScr(pt[0], pt[1]);
+    const state = {
+      hovered: scene.hover?.kind === 'joint' && scene.hover.id === jid,
+      active: scene.draggingJoint === jid || scene.selectedJoint === jid,
+      locked: isJointLocked(jid, scene.locks),
+    };
+    if (jid === 'P') {
+      drawTracePoint(ctx, sx, sy, pal, state);
+    } else {
+      drawJointPin(ctx, sx, sy, JOINT_DISPLAY_LABELS[jid], pal, state);
+    }
+  }
 
   // Hover point highlight on curve
   if (scene.hover?.kind === 'curve') {
@@ -544,20 +643,22 @@ function drawJointPin(
   }
 
   ctx.fillStyle = pal.jointFill;
-  ctx.strokeStyle = state.locked ? pal.lockBadge : state.hovered ? pal.jointHover : pal.jointStroke;
+  ctx.strokeStyle = state.locked
+    ? pal.lockBadge
+    : state.hovered
+      ? pal.jointHover
+      : pal.jointStroke;
   ctx.lineWidth = state.hovered || state.active ? 2.5 : 2;
   ctx.beginPath();
   ctx.arc(sx, sy, r, 0, TWO_PI);
   ctx.fill();
   ctx.stroke();
 
-  // Center dot
   ctx.fillStyle = state.locked ? pal.lockBadge : pal.jointStroke;
   ctx.beginPath();
   ctx.arc(sx, sy, 1.8, 0, TWO_PI);
   ctx.fill();
 
-  // Label
   ctx.font = '600 11px Inter, sans-serif';
   const text = state.locked ? `${label} 🔒` : label;
   ctx.fillStyle = pal.labelText;
@@ -611,10 +712,8 @@ function drawRulers(
   const topW = cam.cy + (height * 0.5) / cam.zoom;
 
   ctx.save();
-  // Top ruler bar
   ctx.fillStyle = pal.rulerBg;
   ctx.fillRect(0, 0, width, RULER_SIZE);
-  // Left ruler bar
   ctx.fillRect(0, RULER_SIZE, RULER_SIZE, height - RULER_SIZE);
 
   ctx.strokeStyle = pal.rulerBorder;
@@ -630,7 +729,6 @@ function drawRulers(
   ctx.font = '500 10px "JetBrains Mono", monospace';
   ctx.textBaseline = 'middle';
 
-  // X ruler ticks
   ctx.textAlign = 'center';
   const startX = Math.floor(leftW / majorMm) * majorMm;
   for (let x = startX; x <= rightW; x += majorMm) {
@@ -643,7 +741,6 @@ function drawRulers(
     ctx.fillText(formatRulerValue(x, unit), sx, RULER_SIZE * 0.45);
   }
 
-  // Y ruler ticks
   const startY = Math.floor(bottomW / majorMm) * majorMm;
   for (let y = startY; y <= topW; y += majorMm) {
     const [, sy] = toScr(0, y);
@@ -661,7 +758,6 @@ function drawRulers(
     ctx.restore();
   }
 
-  // Corner unit badge
   ctx.fillStyle = pal.rulerBg;
   ctx.fillRect(0, 0, RULER_SIZE, RULER_SIZE);
   ctx.fillStyle = pal.rulerText;
@@ -692,7 +788,7 @@ function pointToSegmentDistSq(
 }
 
 /**
- * Hit test joints, links, and coupler curve in screen space.
+ * Hit test joints, links, and coupler curve in screen space for any supported mechanism.
  */
 export function hitTestScene(
   sx: number,
@@ -700,57 +796,52 @@ export function hitTestScene(
   width: number,
   height: number,
   cam: Camera,
-  params: FourBarParams,
-  pose: FourBarPose,
-  sweep: SweepResult,
+  mechanism: MechanismConfig,
+  pose: MechanismPose,
+  sweep: MechanismSweepResult,
 ): HoverTarget {
   const toScr = (wx: number, wy: number) => worldToScreen(cam, wx, wy, width, height);
+  const topo = getMechanismTopology(mechanism.type);
 
-  // 1. Joints (highest priority)
-  const jointCandidates: Array<{ id: JointId; wx: number; wy: number }> = [
-    { id: 'P', wx: pose.P[0], wy: pose.P[1] },
-    { id: 'A', wx: pose.A[0], wy: pose.A[1] },
-    { id: 'B', wx: pose.B[0], wy: pose.B[1] },
-    { id: 'O2', wx: pose.O2[0], wy: pose.O2[1] },
-    { id: 'O4', wx: pose.O4[0], wy: pose.O4[1] },
+  // 1. Joints (trace point P first, then moving joints, then ground pivots)
+  const orderedJoints: MechanismJointId[] = [
+    'P',
+    ...topo.movingJoints.filter((j) => j !== 'P'),
+    ...topo.groundJoints,
   ];
 
   const jointHitRadiusSq = 13 * 13;
   let bestJoint: HoverTarget = null;
   let bestDistSq = jointHitRadiusSq;
 
-  for (const jc of jointCandidates) {
-    if (!Number.isFinite(jc.wx) || !Number.isFinite(jc.wy)) continue;
-    const [jx, jy] = toScr(jc.wx, jc.wy);
+  for (const id of orderedJoints) {
+    const pt = pose.joints[id];
+    if (!pt || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) continue;
+    const [jx, jy] = toScr(pt[0], pt[1]);
     const dSq = (sx - jx) ** 2 + (sy - jy) ** 2;
     if (dSq < bestDistSq) {
       bestDistSq = dSq;
-      bestJoint = { kind: 'joint', id: jc.id, x: jc.wx, y: jc.wy };
+      bestJoint = { kind: 'joint', id, x: pt[0], y: pt[1] };
     }
   }
   if (bestJoint) return bestJoint;
 
-  // 2. Links
+  // 2. Links (non-ground first, then ground)
   const linkHitRadiusSq = 8 * 8;
-  const [o2x, o2y] = toScr(pose.O2[0], pose.O2[1]);
-  const [o4x, o4y] = toScr(pose.O4[0], pose.O4[1]);
-  const [ax, ay] = toScr(pose.A[0], pose.A[1]);
-
-  if (pointToSegmentDistSq(sx, sy, o2x, o2y, ax, ay) < linkHitRadiusSq) {
-    return { kind: 'link', id: 'crank', lengthMm: params.a };
-  }
-  if (pose.assembled) {
-    const [bx, by] = toScr(pose.B[0], pose.B[1]);
-    if (pointToSegmentDistSq(sx, sy, ax, ay, bx, by) < linkHitRadiusSq) {
-      return { kind: 'link', id: 'coupler', lengthMm: params.b };
+  const orderedLinks = [
+    ...topo.links.filter((l) => l.group !== 'ground'),
+    ...topo.links.filter((l) => l.group === 'ground'),
+  ];
+  for (const link of orderedLinks) {
+    const p1 = pose.joints[link.j1];
+    const p2 = pose.joints[link.j2];
+    if (!p1 || !p2 || !Number.isFinite(p1[0]) || !Number.isFinite(p2[0])) continue;
+    const [x1, y1] = toScr(p1[0], p1[1]);
+    const [x2, y2] = toScr(p2[0], p2[1]);
+    if (pointToSegmentDistSq(sx, sy, x1, y1, x2, y2) < linkHitRadiusSq) {
+      const lengthMm = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+      return { kind: 'link', id: link.id, label: link.label, lengthMm };
     }
-    if (pointToSegmentDistSq(sx, sy, o4x, o4y, bx, by) < linkHitRadiusSq) {
-      return { kind: 'link', id: 'rocker', lengthMm: params.c };
-    }
-  }
-  if (pointToSegmentDistSq(sx, sy, o2x, o2y, o4x, o4y) < linkHitRadiusSq) {
-    const gLen = Math.hypot(params.O4[0] - params.O2[0], params.O4[1] - params.O2[1]);
-    return { kind: 'link', id: 'ground', lengthMm: gLen };
   }
 
   // 3. Coupler curve
@@ -785,8 +876,7 @@ export function formatHoverReadout(hover: HoverTarget, unit: Unit): string {
     return `${hover.id}  (${fmt(hover.x)}, ${fmt(hover.y)}) ${unit}`;
   }
   if (hover.kind === 'link') {
-    const names = { ground: 'Ground d', crank: 'Crank a', coupler: 'Coupler b', rocker: 'Rocker c' };
-    return `${names[hover.id]} = ${fmt(hover.lengthMm)} ${unit}`;
+    return `${hover.label} = ${fmt(hover.lengthMm)} ${unit}`;
   }
   return `Curve  θ = ${radToDeg(hover.thetaRad).toFixed(1)}°  (${fmt(hover.x)}, ${fmt(hover.y)}) ${unit}`;
 }

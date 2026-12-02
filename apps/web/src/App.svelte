@@ -2,15 +2,41 @@
   import { onMount } from 'svelte';
   import { TWO_PI } from '@linkage-studio/core';
   import { studio } from './lib/state/studio.svelte.js';
+  import { parseSessionFromHash } from './lib/io/shareLink.js';
+  import { loadAutosave, saveAutosave } from './lib/io/storage.js';
   import TopBar from './lib/components/TopBar.svelte';
   import LinkageCanvas from './lib/components/LinkageCanvas.svelte';
   import ParametersPanel from './lib/components/ParametersPanel.svelte';
   import DiagnosticsPanel from './lib/components/DiagnosticsPanel.svelte';
   import CrankStrip from './lib/components/CrankStrip.svelte';
 
+  let hydrated = $state(false);
+  let storageErrorShown = false;
+
   // Sync theme attribute on root element
   $effect(() => {
     document.documentElement.setAttribute('data-theme', studio.theme);
+  });
+
+  // Debounced autosave to localStorage on every mechanism or unit change
+  $effect(() => {
+    void studio.mechanism;
+    void studio.unit;
+    if (!hydrated) return;
+
+    const timer = setTimeout(() => {
+      const res = saveAutosave(studio.toSessionDocument());
+      if (!res.ok && !storageErrorShown) {
+        storageErrorShown = true;
+        studio.showNotice(
+          `Autosave unavailable: ${res.error ?? 'storage quota or privacy restriction'}`,
+          'warning',
+          5000,
+        );
+      }
+    }, 300);
+
+    return () => clearTimeout(timer);
   });
 
   // Animation loop when playing
@@ -31,13 +57,50 @@
     return () => cancelAnimationFrame(rafId);
   });
 
-  // Global keyboard shortcuts (Space, Left/Right, Ctrl+Z/Shift+Z, F, G)
+  async function hydrateFromHash(): Promise<boolean> {
+    if (!window.location.hash.startsWith('#s=')) return false;
+    try {
+      const doc = await parseSessionFromHash(window.location.hash);
+      if (doc) {
+        studio.loadSession(doc, false);
+        studio.showNotice('Loaded linkage from share link', 'info');
+        return true;
+      }
+    } catch (err) {
+      studio.showNotice(
+        `Invalid share link: ${err instanceof Error ? err.message : 'could not decode'}`,
+        'error',
+        5000,
+      );
+    }
+    return false;
+  }
+
   onMount(() => {
+    // 1. Hydrate from share link (#s=...) or fallback to autosave
+    void (async () => {
+      const fromHash = await hydrateFromHash();
+      if (!fromHash) {
+        const auto = loadAutosave();
+        if (auto.ok && auto.value) {
+          studio.loadSession(auto.value, false);
+        } else if (!auto.ok && auto.error) {
+          studio.showNotice(`Could not restore autosave: ${auto.error}`, 'warning');
+        }
+      }
+      hydrated = true;
+    })();
+
+    const onHashChange = () => {
+      void hydrateFromHash();
+    };
+    window.addEventListener('hashchange', onHashChange);
+
+    // 2. Global keyboard shortcuts (Space, Left/Right, Ctrl+Z/Shift+Z, F, G)
     function handleKeydown(e: KeyboardEvent) {
       const tag = (e.target as HTMLElement | null)?.tagName;
       const isEditingText = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 
-      // Undo / Redo works even if focus is on sliders, but not inside text inputs
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         if (isEditingText && (e.target as HTMLInputElement).type === 'text') return;
         e.preventDefault();
@@ -67,7 +130,10 @@
     }
 
     window.addEventListener('keydown', handleKeydown);
-    return () => window.removeEventListener('keydown', handleKeydown);
+    return () => {
+      window.removeEventListener('hashchange', onHashChange);
+      window.removeEventListener('keydown', handleKeydown);
+    };
   });
 </script>
 
@@ -112,6 +178,17 @@
   </aside>
 
   <CrankStrip />
+
+  {#if studio.notice}
+    <div
+      id="studio-toast"
+      class="toast toast-{studio.notice.kind}"
+      role="status"
+      aria-live="polite"
+    >
+      {studio.notice.message}
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -148,5 +225,36 @@
     height: 6px;
     border-radius: 50%;
     background: var(--warning);
+  }
+
+  .toast {
+    position: fixed;
+    bottom: 68px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 7px 14px;
+    border-radius: var(--radius-md);
+    font-size: 12px;
+    font-weight: 500;
+    background: var(--text-primary);
+    color: var(--bg-surface);
+    box-shadow: var(--shadow-md);
+    z-index: 60;
+    pointer-events: none;
+  }
+
+  .toast-success {
+    background: var(--success);
+    color: #ffffff;
+  }
+
+  .toast-warning {
+    background: var(--warning);
+    color: #ffffff;
+  }
+
+  .toast-error {
+    background: var(--danger);
+    color: #ffffff;
   }
 </style>

@@ -1,0 +1,236 @@
+<script lang="ts">
+  import {
+    exportMechanismDXF,
+    exportMechanismSVG,
+    exportParameterTable,
+    exportSweepCSV,
+    parseSession,
+  } from '@linkage-studio/core';
+  import { studio } from '../state/studio.svelte.js';
+  import { copyTextToClipboard, downloadBlob, downloadTextFile } from '../io/download.js';
+
+  let open = $state(false);
+  let menuEl: HTMLDivElement | undefined = $state();
+  let fileInputEl: HTMLInputElement | undefined = $state();
+
+  function baseFilename(): string {
+    const slug = studio.presetId ?? studio.mechanism.type;
+    return `linkage-${slug}`;
+  }
+
+  function handleExportJSON() {
+    const doc = studio.toSessionDocument();
+    downloadTextFile(`${baseFilename()}.json`, JSON.stringify(doc, null, 2) + '\n', 'application/json');
+    studio.showNotice('Exported session JSON', 'success');
+    open = false;
+  }
+
+  function handleExportSVG() {
+    const svg = exportMechanismSVG(studio.mechanism, studio.pose, studio.sweep, {
+      includeFootprint: studio.showFootprint,
+      footprint: studio.diagnostics.footprint,
+      includeLabels: true,
+    });
+    downloadTextFile(`${baseFilename()}.svg`, svg, 'image/svg+xml');
+    studio.showNotice('Exported SVG (mm)', 'success');
+    open = false;
+  }
+
+  function handleExportDXF() {
+    const dxf = exportMechanismDXF(studio.mechanism, studio.pose, studio.sweep);
+    downloadTextFile(`${baseFilename()}.dxf`, dxf, 'application/dxf');
+    studio.showNotice('Exported AutoCAD R12 DXF (1 unit = 1 mm)', 'success');
+    open = false;
+  }
+
+  function handleExportCSV() {
+    const csv = exportSweepCSV(studio.mechanism, studio.sweep, studio.unit);
+    downloadTextFile(`${baseFilename()}.csv`, csv, 'text/csv');
+    studio.showNotice('Exported curve & joint samples CSV', 'success');
+    open = false;
+  }
+
+  async function handleExportPNG() {
+    open = false;
+    if (!studio.canvasSnapshotFn) {
+      studio.showNotice('Canvas is not ready for snapshot', 'error');
+      return;
+    }
+    const blob = await studio.canvasSnapshotFn();
+    if (!blob) {
+      studio.showNotice('Failed to capture PNG snapshot', 'error');
+      return;
+    }
+    downloadBlob(`${baseFilename()}.png`, blob);
+    studio.showNotice('Exported PNG snapshot', 'success');
+  }
+
+  async function handleCopyTable(format: 'markdown' | 'tsv') {
+    const text = exportParameterTable(studio.mechanism, studio.diagnostics, studio.unit, format);
+    const ok = await copyTextToClipboard(text);
+    studio.showNotice(
+      ok
+        ? `Copied ${format === 'markdown' ? 'Markdown' : 'TSV'} parameter table`
+        : 'Clipboard copy failed',
+      ok ? 'success' : 'error',
+    );
+    open = false;
+  }
+
+  function triggerImportJSON() {
+    open = false;
+    fileInputEl?.click();
+  }
+
+  async function handleFileSelected(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const doc = parseSession(JSON.parse(text));
+      studio.loadSession(doc);
+      studio.showNotice(`Imported ${file.name}`, 'success');
+    } catch (err) {
+      studio.showNotice(
+        `Invalid JSON session: ${err instanceof Error ? err.message : 'parse error'}`,
+        'error',
+      );
+    }
+  }
+
+  function handleWindowClick(e: MouseEvent) {
+    if (open && menuEl && !menuEl.contains(e.target as Node)) {
+      open = false;
+    }
+  }
+</script>
+
+<svelte:window onclick={handleWindowClick} />
+
+<div class="menu-wrap" bind:this={menuEl}>
+  <button
+    type="button"
+    id="btn-export-menu"
+    class="btn-top"
+    aria-haspopup="menu"
+    aria-expanded={open}
+    onclick={() => (open = !open)}
+  >
+    Export ▾
+  </button>
+
+  <input
+    bind:this={fileInputEl}
+    type="file"
+    accept=".json,application/json"
+    class="sr-only"
+    onchange={handleFileSelected}
+  />
+
+  {#if open}
+    <div class="dropdown" role="menu" aria-label="Export options">
+      <button type="button" id="export-dxf" role="menuitem" onclick={handleExportDXF}>
+        <span>DXF (R12 CAD)</span>
+        <span class="ext">.dxf</span>
+      </button>
+      <button type="button" id="export-svg" role="menuitem" onclick={handleExportSVG}>
+        <span>SVG Vector (mm)</span>
+        <span class="ext">.svg</span>
+      </button>
+      <button type="button" id="export-csv" role="menuitem" onclick={handleExportCSV}>
+        <span>Curve &amp; Joints CSV</span>
+        <span class="ext">.csv</span>
+      </button>
+      <button type="button" id="export-png" role="menuitem" onclick={handleExportPNG}>
+        <span>PNG Snapshot</span>
+        <span class="ext">.png</span>
+      </button>
+      <div class="sep"></div>
+      <button type="button" id="export-json" role="menuitem" onclick={handleExportJSON}>
+        <span>Save Session JSON</span>
+        <span class="ext">.json</span>
+      </button>
+      <button type="button" id="import-json" role="menuitem" onclick={triggerImportJSON}>
+        <span>Import Session JSON…</span>
+        <span class="ext">↑</span>
+      </button>
+      <div class="sep"></div>
+      <button type="button" id="copy-md-table" role="menuitem" onclick={() => handleCopyTable('markdown')}>
+        <span>Copy Table (Markdown)</span>
+        <span class="ext">MD</span>
+      </button>
+      <button type="button" id="copy-tsv-table" role="menuitem" onclick={() => handleCopyTable('tsv')}>
+        <span>Copy Table (TSV)</span>
+        <span class="ext">TSV</span>
+      </button>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .menu-wrap {
+    position: relative;
+  }
+
+  .btn-top {
+    height: 28px;
+    padding: 0 10px;
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .dropdown {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    min-width: 210px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-md);
+    padding: 4px;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .dropdown button {
+    border: none;
+    background: transparent;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 8px;
+    font-size: 12px;
+    text-align: left;
+    border-radius: var(--radius-sm);
+  }
+
+  .dropdown button:hover {
+    background: var(--bg-hover);
+  }
+
+  .ext {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-muted);
+  }
+
+  .sep {
+    height: 1px;
+    background: var(--border);
+    margin: 3px 4px;
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+</style>

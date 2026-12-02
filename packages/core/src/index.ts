@@ -5,3 +5,5 @@ export * from './plan.js';
 export * from './diagnostics.js';
 export * from './cognates.js';
 export * from './presets.js';
+export * from './session.js';
+export * from './export/index.js';

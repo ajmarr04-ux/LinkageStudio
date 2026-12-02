@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { mmToDisplay, radToDeg } from '@linkage-studio/core';
+  import { mmToDisplay, radToDeg, type GrashofClass } from '@linkage-studio/core';
   import { studio } from '../state/studio.svelte.js';
 
   const d = $derived(studio.diagnostics);
@@ -15,20 +15,15 @@
     return `${radToDeg(rad).toFixed(1)}°`;
   }
 
-  const grashofBadgeClass = $derived(
-    d.grashof.classification === 'crank-rocker' || d.grashof.classification === 'double-crank'
-      ? 'badge-success'
-      : d.grashof.classification === 'change-point'
-        ? 'badge-warning'
-        : 'badge-neutral',
-  );
+  function grashofBadge(cls: GrashofClass): string {
+    if (cls === 'crank-rocker' || cls === 'double-crank') return 'badge-success';
+    if (cls === 'change-point') return 'badge-warning';
+    return 'badge-neutral';
+  }
 
-  const muMinPct = $derived(
-    Number.isFinite(d.transmissionAngle.min) ? (radToDeg(d.transmissionAngle.min) / 180) * 100 : 0,
-  );
-  const muMaxPct = $derived(
-    Number.isFinite(d.transmissionAngle.max) ? (radToDeg(d.transmissionAngle.max) / 180) * 100 : 0,
-  );
+  function pct(rad: number): number {
+    return Number.isFinite(rad) ? (radToDeg(rad) / 180) * 100 : 0;
+  }
 </script>
 
 <div class="diag-panel" id="diagnostics-panel">
@@ -36,7 +31,7 @@
   <section class="card">
     <div class="card-head">
       <h2>Grashof Classification</h2>
-      <span id="diag-grashof-class" class="badge {grashofBadgeClass}">
+      <span id="diag-grashof-class" class="badge {grashofBadge(d.grashof.classification)}">
         {d.grashof.classification}
       </span>
     </div>
@@ -51,18 +46,30 @@
       </span>
     </div>
 
-    <div class="kv-grid mono">
-      <div><span class="k">s</span> {fmtLen(d.grashof.s)}</div>
-      <div><span class="k">l</span> {fmtLen(d.grashof.l)}</div>
-      <div><span class="k">p</span> {fmtLen(d.grashof.p)}</div>
-      <div><span class="k">q</span> {fmtLen(d.grashof.q)}</div>
-    </div>
-    <div class="sub-note mono">
-      (p + q) − (s + l) = {fmtLen(d.grashof.margin)} · shortest: {d.grashof.shortestLink}
-    </div>
+    {#each d.grashofLoops as loop, idx (loop.label)}
+      <div class="loop-block" class:has-top={idx > 0}>
+        {#if d.grashofLoops.length > 1}
+          <div class="stat-row">
+            <span class="loop-title">{loop.label}</span>
+            <span class="badge {grashofBadge(loop.info.classification)}">
+              {loop.info.classification}
+            </span>
+          </div>
+        {/if}
+        <div class="kv-grid mono">
+          <div><span class="k">s</span> {fmtLen(loop.info.s)}</div>
+          <div><span class="k">l</span> {fmtLen(loop.info.l)}</div>
+          <div><span class="k">p</span> {fmtLen(loop.info.p)}</div>
+          <div><span class="k">q</span> {fmtLen(loop.info.q)}</div>
+        </div>
+        <div class="sub-note mono">
+          (p + q) − (s + l) = {fmtLen(loop.info.margin)} · shortest: {loop.info.shortestLink}
+        </div>
+      </div>
+    {/each}
   </section>
 
-  <!-- FR-12: Transmission Angle -->
+  <!-- FR-12: Transmission Angle per loop -->
   <section class="card">
     <div class="card-head">
       <h2>Transmission Angle (μ)</h2>
@@ -75,31 +82,47 @@
       {/if}
     </div>
 
-    <div class="mu-bar" aria-hidden="true">
-      <div
-        class="mu-danger-zone"
-        style="left: 0; width: {(studio.transmissionWarningDeg / 180) * 100}%"
-      ></div>
-      <div
-        class="mu-danger-zone"
-        style="right: 0; width: {(studio.transmissionWarningDeg / 180) * 100}%"
-      ></div>
-      {#if Number.isFinite(d.transmissionAngle.min)}
-        <div
-          class="mu-range"
-          style="left: {muMinPct}%; width: {Math.max(1, muMaxPct - muMinPct)}%"
-        ></div>
-      {/if}
-    </div>
+    {#each d.transmissionAngles as ta (ta.dyadIndex)}
+      <div class="mu-loop" class:has-top={ta.dyadIndex > 0}>
+        {#if d.transmissionAngles.length > 1}
+          <div class="stat-row">
+            <span class="loop-title">{ta.label}</span>
+            <span class="badge {ta.warning ? 'badge-warning' : 'badge-success'}">
+              {ta.warning ? 'Low' : 'OK'}
+            </span>
+          </div>
+        {/if}
+        <div class="mu-bar" aria-hidden="true">
+          <div
+            class="mu-danger-zone"
+            style="left: 0; width: {(studio.transmissionWarningDeg / 180) * 100}%"
+          ></div>
+          <div
+            class="mu-danger-zone"
+            style="right: 0; width: {(studio.transmissionWarningDeg / 180) * 100}%"
+          ></div>
+          {#if Number.isFinite(ta.min)}
+            <div
+              class="mu-range"
+              style="left: {pct(ta.min)}%; width: {Math.max(1, pct(ta.max) - pct(ta.min))}%"
+            ></div>
+          {/if}
+        </div>
+        <div class="stat-row">
+          <span>Min μ (at {fmtDeg(ta.minTheta)})</span>
+          <strong class="mono" id={ta.dyadIndex === 0 ? 'diag-mu-min' : `diag-mu-min-${ta.dyadIndex}`}>
+            {fmtDeg(ta.min)}
+          </strong>
+        </div>
+        <div class="stat-row">
+          <span>Max μ (at {fmtDeg(ta.maxTheta)})</span>
+          <strong class="mono" id={ta.dyadIndex === 0 ? 'diag-mu-max' : `diag-mu-max-${ta.dyadIndex}`}>
+            {fmtDeg(ta.max)}
+          </strong>
+        </div>
+      </div>
+    {/each}
 
-    <div class="stat-row">
-      <span>Min μ (at {fmtDeg(d.transmissionAngle.minTheta)})</span>
-      <strong class="mono" id="diag-mu-min">{fmtDeg(d.transmissionAngle.min)}</strong>
-    </div>
-    <div class="stat-row">
-      <span>Max μ (at {fmtDeg(d.transmissionAngle.maxTheta)})</span>
-      <strong class="mono" id="diag-mu-max">{fmtDeg(d.transmissionAngle.max)}</strong>
-    </div>
     <div class="stat-row">
       <label for="mu-threshold">Warning threshold</label>
       <div class="thresh-wrap">
@@ -138,6 +161,9 @@
             }}
             title="Jump crank to this limit angle"
           >
+            {#if d.transmissionAngles.length > 1}
+              <span class="dp-loop">L{dp.dyadIndex + 1}</span>
+            {/if}
             θ = {radToDeg(dp.theta).toFixed(1)}°
             <span class="dp-kind">{dp.kind}</span>
           </button>
@@ -184,7 +210,7 @@
     </div>
     <div class="stat-row">
       <span>Assembled cycle</span>
-      <strong class="mono">{(d.curveStats.assembledFraction * 100).toFixed(1)}%</strong>
+      <strong class="mono" id="diag-assembled-pct">{(d.curveStats.assembledFraction * 100).toFixed(1)}%</strong>
     </div>
   </section>
 </div>
@@ -220,6 +246,24 @@
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: var(--text-muted);
+  }
+
+  .loop-block,
+  .mu-loop {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .has-top {
+    padding-top: 8px;
+    border-top: 1px dashed var(--border);
+  }
+
+  .loop-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-primary);
   }
 
   .stat-row {
@@ -314,6 +358,15 @@
     font-size: 11px;
     padding: 3px 8px;
     background: var(--bg-surface);
+  }
+
+  .dp-loop {
+    font-size: 9px;
+    font-weight: 700;
+    padding: 1px 4px;
+    border-radius: 3px;
+    background: var(--accent-soft);
+    color: var(--accent);
   }
 
   .dp-kind {
