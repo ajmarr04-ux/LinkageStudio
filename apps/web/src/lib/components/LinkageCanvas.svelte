@@ -26,8 +26,9 @@
     type BoxHandle,
   } from '../canvas/inverseOverlay.js';
 
-  let containerEl: HTMLDivElement | undefined = $state();
+  let containerEl: HTMLElement | undefined = $state();
   let canvasEl: HTMLCanvasElement | undefined = $state();
+  let jointAnnouncement = $state('');
 
   let width = $state(800);
   let height = $state(600);
@@ -659,10 +660,14 @@
     studio.beginTransaction();
     studio.dragJointTo(id, pos[0] + dx, pos[1] + dy);
     studio.commitTransaction();
+    const nextPos = studio.pose.joints[id];
+    if (nextPos) {
+      jointAnnouncement = `Joint ${id} at ${nextPos[0].toFixed(1)}, ${nextPos[1].toFixed(1)} mm`;
+    }
   }
 </script>
 
-<div class="canvas-area" bind:this={containerEl}>
+<main id="main-workspace" class="canvas-area" aria-label="Linkage workspace" bind:this={containerEl}>
   <canvas
     id="linkage-canvas"
     bind:this={canvasEl}
@@ -712,6 +717,7 @@
         id="btn-grid-snap"
         class="hud-btn"
         class:btn-active={studio.gridSnap}
+        aria-pressed={studio.gridSnap}
         onclick={() => (studio.gridSnap = !studio.gridSnap)}
         title="Toggle grid snap (G)"
       >
@@ -741,7 +747,11 @@
       </button>
     {/each}
   </div>
-</div>
+
+  <div class="sr-joints" role="status" aria-live="polite" aria-atomic="true">
+    {jointAnnouncement}
+  </div>
+</main>
 
 <style>
   canvas {

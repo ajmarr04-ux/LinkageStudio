@@ -23,6 +23,14 @@ Browser-only planar 4-bar and 6-bar linkage kinematics & synthesis workbench. Se
   - **Stage 4**: Ranking, 2% parameter deduplication, Roberts–Chebyshev cognates with constraint re-checking, and live deviation overlay.
 - **Profiling & WASM Decision**: TypeScript Stage 2 feasible evaluation runs at **~33.9 µs/eval (~29.5k evals/s per worker)** for full 256-sample sweep + 128-pt FFT, and **~60–90k evals/s per worker** effective throughput with cheap Grashof/bounds early rejection. Quick round-trip synthesis achieves **< 0.5% RMS** in ~4 s, so a Rust/WASM kernel is **not required for Milestone 3** (re-evaluate for 6-bar synthesis in Milestone 4).
 
+## Milestone 5 — Polish
+
+- **In-Browser Animated GIF Export (`packages/core`, `apps/web`)**: Zero-dependency pure-TypeScript GIF89a encoder (median-cut 256-color quantization + LZW + Netscape 2.0 looping), lazy-loaded offscreen cycle renderer (2.7 kB gzip), and accessible export modal with resolution/FPS/frame-count controls and cancellation.
+- **Offline PWA Mode (`apps/web/public/sw.js`, `manifest.webmanifest`)**: Build-time precache manifest for the app shell and docs page, lazy cache-first caching for shape atlases, offline indicator, and update prompt — fully compatible with GitHub Pages subpaths.
+- **WCAG 2.1 AA Accessibility Pass**: Semantic `<main>` landmark, skip-to-workspace link, WCAG AA light/dark contrast tokens (including toast notifications), ARIA tablist & menu keyboard navigation, conflict-free keyboard joint nudging with live announcements, and `prefers-reduced-motion` support.
+- **Documentation & Worked Examples (`apps/web/docs.html`)**: Standalone multi-page engineering guide with 4 worked 4-bar, 6-bar, and inverse synthesis examples that deep-link directly into Linkage Studio (`?example=<id>`).
+- **Automated Lighthouse Gate (`scripts/check-lighthouse.mjs`)**: Verified in CI at **Performance ≥ 90** and **Accessibility ≥ 90** for both `/` (98 / 100) and `/docs.html` (100 / 100).
+
 ## Development
 
 ```bash
@@ -35,5 +43,6 @@ pnpm typecheck                    # TypeScript + svelte-check
 pnpm lint                         # ESLint
 pnpm build                        # Production build
 pnpm check:size                   # Verify JS gzip size <= 150 kB
-pnpm test:e2e                     # Run Playwright smoke & inverse E2E tests against vite preview
+pnpm test:e2e                     # Run Playwright smoke, inverse & polish E2E tests against vite preview
+pnpm check:lighthouse             # Verify Lighthouse Performance & Accessibility >= 90
 ```

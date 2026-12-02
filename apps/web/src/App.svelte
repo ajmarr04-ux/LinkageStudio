@@ -5,6 +5,8 @@
   import { inverse } from './lib/state/inverse.svelte.js';
   import { parseSessionFromHash } from './lib/io/shareLink.js';
   import { loadAutosave, saveAutosave } from './lib/io/storage.js';
+  import { loadWorkedExample } from './lib/io/examples.js';
+  import { initOfflineSupport } from './lib/io/offline.js';
   import TopBar from './lib/components/TopBar.svelte';
   import LinkageCanvas from './lib/components/LinkageCanvas.svelte';
   import ParametersPanel from './lib/components/ParametersPanel.svelte';
@@ -14,6 +16,9 @@
 
   let hydrated = $state(false);
   let storageErrorShown = false;
+  let isOffline = $state(false);
+  let updateAvailable = $state(false);
+  let applyUpdateFn: (() => void) | null = null;
 
   const forwardTargetError = $derived.by(() => {
     if (studio.mode !== 'forward' || !studio.showTargetReference || !inverse.target) {
@@ -87,16 +92,52 @@
     return false;
   }
 
+  function hydrateFromExampleQuery(): boolean {
+    const params = new URLSearchParams(window.location.search);
+    const exId = params.get('example');
+    if (!exId) return false;
+    const title = loadWorkedExample(exId);
+    if (!title) return false;
+    studio.showNotice(`Loaded worked example: ${title}`, 'info', 4000);
+    return true;
+  }
+
+  function handleForwardTabKeydown(e: KeyboardEvent) {
+    if (
+      e.key !== 'ArrowLeft' &&
+      e.key !== 'ArrowRight' &&
+      e.key !== 'Home' &&
+      e.key !== 'End'
+    ) {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    const nextTab =
+      e.key === 'Home'
+        ? 'parameters'
+        : e.key === 'End'
+          ? 'diagnostics'
+          : studio.activeTab === 'parameters'
+            ? 'diagnostics'
+            : 'parameters';
+    studio.activeTab = nextTab;
+    document.getElementById(nextTab === 'parameters' ? 'tab-parameters' : 'tab-diagnostics')?.focus();
+  }
+
   onMount(() => {
-    // 1. Hydrate from share link (#s=...) or fallback to autosave
+    // 1. Hydrate from share link (#s=...), worked example (?example=...), or autosave
     void (async () => {
       const fromHash = await hydrateFromHash();
       if (!fromHash) {
-        const auto = loadAutosave();
-        if (auto.ok && auto.value) {
-          studio.loadSession(auto.value, false);
-        } else if (!auto.ok && auto.error) {
-          studio.showNotice(`Could not restore autosave: ${auto.error}`, 'warning');
+        const fromExample = hydrateFromExampleQuery();
+        if (!fromExample) {
+          const auto = loadAutosave();
+          if (auto.ok && auto.value) {
+            studio.loadSession(auto.value, false);
+          } else if (!auto.ok && auto.error) {
+            studio.showNotice(`Could not restore autosave: ${auto.error}`, 'warning');
+          }
         }
       }
       hydrated = true;
@@ -107,8 +148,24 @@
     };
     window.addEventListener('hashchange', onHashChange);
 
-    // 2. Global keyboard shortcuts (Space, Left/Right, Ctrl+Z/Shift+Z, F, G, 1/2)
+    // 2. Service Worker & offline status
+    const cleanupOffline = initOfflineSupport({
+      onOfflineChange: (offline) => {
+        isOffline = offline;
+      },
+      onOfflineReady: () => {
+        studio.showNotice('Ready for offline use', 'info', 3000);
+      },
+      onUpdateAvailable: (apply) => {
+        updateAvailable = true;
+        applyUpdateFn = apply;
+        studio.showNotice('New version available — click Update in the top bar', 'info', 6000);
+      },
+    });
+
+    // 3. Global keyboard shortcuts (Space, Left/Right, Ctrl+Z/Shift+Z, F, G, 1/2)
     function handleKeydown(e: KeyboardEvent) {
+      if (e.defaultPrevented) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       const isEditingText = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 
@@ -148,24 +205,39 @@
 
     window.addEventListener('keydown', handleKeydown);
     return () => {
+      cleanupOffline();
       window.removeEventListener('hashchange', onHashChange);
       window.removeEventListener('keydown', handleKeydown);
     };
   });
 </script>
 
+<a class="skip-link" href="#main-workspace">Skip to workspace</a>
+
 <div class="studio-shell">
-  <TopBar />
+  <TopBar
+    {isOffline}
+    {updateAvailable}
+    onApplyUpdate={() => applyUpdateFn?.()}
+  />
   <LinkageCanvas />
 
   <aside class="right-panel" aria-label={studio.mode === 'forward' ? 'Mechanism inspector' : 'Inverse synthesis panel'}>
     {#if studio.mode === 'forward'}
-      <div class="panel-tabs" role="tablist">
+      <div
+        class="panel-tabs"
+        role="tablist"
+        aria-label="Forward inspector tabs"
+        tabindex="-1"
+        onkeydown={handleForwardTabKeydown}
+      >
         <button
           type="button"
           role="tab"
           id="tab-parameters"
           aria-selected={studio.activeTab === 'parameters'}
+          aria-controls="forward-tabpanel"
+          tabindex={studio.activeTab === 'parameters' ? 0 : -1}
           class:active={studio.activeTab === 'parameters'}
           onclick={() => (studio.activeTab = 'parameters')}
         >
@@ -176,12 +248,14 @@
           role="tab"
           id="tab-diagnostics"
           aria-selected={studio.activeTab === 'diagnostics'}
+          aria-controls="forward-tabpanel"
+          tabindex={studio.activeTab === 'diagnostics' ? 0 : -1}
           class:active={studio.activeTab === 'diagnostics'}
           onclick={() => (studio.activeTab = 'diagnostics')}
         >
           Diagnostics
           {#if studio.diagnostics.transmissionAngle.warning || !studio.diagnostics.fullRotation}
-            <span class="tab-dot" title="Diagnostic attention item"></span>
+            <span class="tab-dot" title="Diagnostic attention item" aria-hidden="true"></span>
           {/if}
         </button>
       </div>
@@ -203,7 +277,13 @@
         </div>
       {/if}
 
-      <div class="panel-scroll" role="tabpanel">
+      <div
+        id="forward-tabpanel"
+        class="panel-scroll"
+        role="tabpanel"
+        aria-labelledby={studio.activeTab === 'parameters' ? 'tab-parameters' : 'tab-diagnostics'}
+        tabindex="0"
+      >
         {#if studio.activeTab === 'parameters'}
           <ParametersPanel />
         {:else}
@@ -304,17 +384,17 @@
   }
 
   .toast-success {
-    background: var(--success);
-    color: #ffffff;
+    background: var(--toast-success-bg);
+    color: var(--toast-success-fg);
   }
 
   .toast-warning {
-    background: var(--warning);
-    color: #ffffff;
+    background: var(--toast-warning-bg);
+    color: var(--toast-warning-fg);
   }
 
   .toast-error {
-    background: var(--danger);
-    color: #ffffff;
+    background: var(--toast-error-bg);
+    color: var(--toast-error-fg);
   }
 </style>

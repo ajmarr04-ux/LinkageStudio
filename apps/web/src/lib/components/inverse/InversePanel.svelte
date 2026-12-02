@@ -4,14 +4,48 @@
   import ConstraintsTab from './ConstraintsTab.svelte';
   import RunTab from './RunTab.svelte';
   import ResultsTab from './ResultsTab.svelte';
+
+  const tabs = ['target', 'constraints', 'run', 'results'] as const;
+  type InvTab = (typeof tabs)[number];
+
+  const tabIdMap: Record<InvTab, string> = {
+    target: 'inv-tab-target',
+    constraints: 'inv-tab-constraints',
+    run: 'inv-tab-run',
+    results: 'inv-tab-results',
+  };
+
+  function handleTabKeydown(e: KeyboardEvent) {
+    const idx = tabs.indexOf(inverse.activeTab);
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = tabs.length - 1;
+    if (nextIdx === -1) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+    const nextTab = tabs[nextIdx]!;
+    inverse.activeTab = nextTab;
+    document.getElementById(tabIdMap[nextTab])?.focus();
+  }
 </script>
 
-<div class="inv-tabs" role="tablist" aria-label="Inverse synthesis tabs">
+<div
+  class="inv-tabs"
+  role="tablist"
+  aria-label="Inverse synthesis tabs"
+  tabindex="-1"
+  onkeydown={handleTabKeydown}
+>
   <button
     type="button"
     role="tab"
     id="inv-tab-target"
     aria-selected={inverse.activeTab === 'target'}
+    aria-controls="inv-tabpanel"
+    tabindex={inverse.activeTab === 'target' ? 0 : -1}
     class:active={inverse.activeTab === 'target'}
     onclick={() => (inverse.activeTab = 'target')}
   >
@@ -22,12 +56,14 @@
     role="tab"
     id="inv-tab-constraints"
     aria-selected={inverse.activeTab === 'constraints'}
+    aria-controls="inv-tabpanel"
+    tabindex={inverse.activeTab === 'constraints' ? 0 : -1}
     class:active={inverse.activeTab === 'constraints'}
     onclick={() => (inverse.activeTab = 'constraints')}
   >
     Limits
     {#if inverse.constraintWarnings.length > 0}
-      <span class="tab-dot" title="Constraint warning"></span>
+      <span class="tab-dot" title="Constraint warning" aria-hidden="true"></span>
     {/if}
   </button>
   <button
@@ -35,6 +71,8 @@
     role="tab"
     id="inv-tab-run"
     aria-selected={inverse.activeTab === 'run'}
+    aria-controls="inv-tabpanel"
+    tabindex={inverse.activeTab === 'run' ? 0 : -1}
     class:active={inverse.activeTab === 'run'}
     onclick={() => (inverse.activeTab = 'run')}
   >
@@ -45,6 +83,8 @@
     role="tab"
     id="inv-tab-results"
     aria-selected={inverse.activeTab === 'results'}
+    aria-controls="inv-tabpanel"
+    tabindex={inverse.activeTab === 'results' ? 0 : -1}
     class:active={inverse.activeTab === 'results'}
     onclick={() => (inverse.activeTab = 'results')}
   >
@@ -55,7 +95,13 @@
   </button>
 </div>
 
-<div class="panel-scroll" role="tabpanel">
+<div
+  id="inv-tabpanel"
+  class="panel-scroll"
+  role="tabpanel"
+  aria-labelledby={tabIdMap[inverse.activeTab]}
+  tabindex="0"
+>
   {#if inverse.activeTab === 'target'}
     <TargetTab />
   {:else if inverse.activeTab === 'constraints'}

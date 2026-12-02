@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Documentation &amp; Worked Examples — Linkage Studio</title>
+    <meta
+      name="description"
+      content="Engineering guide, kinematics reference, keyboard shortcuts, and worked 4-bar and 6-bar linkage examples for Linkage Studio."
+    />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <meta name="theme-color" content="#1d4ed8" />
+    <link rel="stylesheet" href="/src/docs.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#docs-content">Skip to documentation</a>
+
+    <header class="docs-header">
+      <div class="header-inner">
+        <a class="brand" href="./">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="5" cy="18" r="2.5" stroke="currentColor" stroke-width="2" />
+            <circle cx="19" cy="18" r="2.5" stroke="currentColor" stroke-width="2" />
+            <circle cx="9" cy="7" r="2.2" fill="currentColor" />
+            <path
+              d="M5 18L9 7L17 9L19 18"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <span>Linkage Studio Docs</span>
+        </a>
+
+        <nav class="header-nav" aria-label="Documentation sections">
+          <a href="#worked-examples">Worked Examples</a>
+          <a href="#kinematics">Kinematics</a>
+          <a href="#shortcuts">Shortcuts</a>
+          <a href="#io-offline">Export &amp; Offline</a>
+          <a class="btn-launch" href="./">Open Workbench →</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="docs-content" class="docs-main">
+      <div class="hero">
+        <h1>Linkage Studio Documentation</h1>
+        <p>
+          Linkage Studio is a browser-only planar kinematics and inverse path-synthesis workbench
+          for 4-bar, Watt II 6-bar, and Stephenson III 6-bar mechanisms. Every worked example below
+          opens directly in the live workbench with the mechanism, view options, or synthesis target
+          preloaded.
+        </p>
+        <ul class="toc" aria-label="Jump to section">
+          <li><a href="#worked-examples">4 Worked Examples</a></li>
+          <li><a href="#kinematics">Conventions &amp; Formulas</a></li>
+          <li><a href="#shortcuts">Keyboard Shortcuts</a></li>
+          <li><a href="#io-offline">CAD Export &amp; Offline Mode</a></li>
+        </ul>
+      </div>
+
+      <section id="worked-examples" aria-labelledby="heading-examples">
+        <h2 id="heading-examples">Worked Examples</h2>
+        <div class="example-grid">
+          <article class="example-card">
+            <div class="example-meta">
+              <span class="pill">Example 1 · Forward 4-Bar</span>
+              <span>Grashof Crank-Rocker · Straight-Line Synthesis</span>
+            </div>
+            <h3>Hoeken Straight-Line 4-Bar Mechanism</h3>
+            <p>
+              The Hoeken linkage uses the classic <code>1 : 2 : 2.5 : 2.5</code> proportion (crank
+              <code>a</code>, ground <code>d</code>, coupler <code>b</code>, rocker <code>c</code>)
+              with the coupler extended to <code>u = 2b</code>. Over more than 180° of crank
+              rotation, the trace point <code>P</code> follows an approximately straight, nearly
+              constant-velocity segment.
+            </p>
+            <ol class="steps">
+              <li>
+                Inspect the <strong>Diagnostics</strong> tab: verify Grashof class is
+                <strong>Crank-Rocker</strong> and Full Crank Rotation is green.
+              </li>
+              <li>
+                Check the <strong>Transmission angle μ</strong> range and peak trace-point speed
+                (<code>mm/rad</code>) along the straight stroke vs. the rapid return arc.
+              </li>
+              <li>
+                Use <strong>Export → DXF (R12 CAD)</strong> to bring the links, pivots, and coupler
+                curve at <code>1 unit = 1 mm</code> directly into SolidWorks, Fusion, or Onshape, or
+                <strong>Export → Animated GIF…</strong> for a report animation.
+              </li>
+            </ol>
+            <div class="card-actions">
+              <a
+                id="example-link-hoeken"
+                class="btn-launch"
+                href="./?example=hoeken-straight-line"
+              >
+                Open in Linkage Studio →
+              </a>
+              <span class="params-inline">a = 20 mm · b = 50 mm · c = 50 mm · d = 40 mm</span>
+            </div>
+          </article>
+
+          <article class="example-card">
+            <div class="example-meta">
+              <span class="pill">Example 2 · Forward 6-Bar</span>
+              <span>Two-Dyad Solve Plan · Assembly Branches</span>
+            </div>
+            <h3>Stephenson III 6-Bar Path Generator</h3>
+            <p>
+              A Stephenson III 6-bar couples a base 4-bar's coupler point <code>C</code> to a second
+              grounded RR dyad <code>C–D–O6</code>. Because each dyad solves in closed form via
+              circle–circle intersection, both assembly modes (<code>σ = ±1</code>) can be toggled
+              independently without numerical drift.
+            </p>
+            <ol class="steps">
+              <li>
+                In the <strong>Parameters</strong> tab, toggle <strong>Dyad 1</strong> and
+                <strong>Dyad 2</strong> branch flags (<code>+1 / −1</code>) to inspect distinct
+                assembly circuits.
+              </li>
+              <li>
+                Drag ground pivot <code>O6</code> outward until the second loop can no longer close
+                everywhere — notice the shaded unassembled crank range and limit markers appear on
+                the bottom crank-angle strip.
+              </li>
+              <li>
+                Press <kbd>Space</kbd> to animate or scrub the crank strip to inspect
+                <code>μ₁</code> and <code>μ₂</code> simultaneously.
+              </li>
+            </ol>
+            <div class="card-actions">
+              <a
+                id="example-link-stephenson3"
+                class="btn-launch"
+                href="./?example=stephenson3-dwell"
+              >
+                Open in Linkage Studio →
+              </a>
+              <span class="params-inline">Loop 1: O2–A–B–O4 · Loop 2: C–D–O6</span>
+            </div>
+          </article>
+
+          <article class="example-card">
+            <div class="example-meta">
+              <span class="pill">Example 3 · Forward 6-Bar</span>
+              <span>Series Amplified Rocker · Ternary Ground</span>
+            </div>
+            <h3>Watt II Series 6-Bar Mechanism</h3>
+            <p>
+              A Watt II 6-bar drives a second four-bar loop from a point <code>E</code> rigidly
+              attached to the first rocker <code>O4B</code>. This topology is widely used for stroke
+              amplification, non-linear mechanical advantage, and dwell-like output motion.
+            </p>
+            <ol class="steps">
+              <li>
+                Inspect <strong>Diagnostics</strong> to compare minimum transmission angles across
+                both Loop 1 (<code>B</code>) and Loop 2 (<code>F</code>).
+              </li>
+              <li>
+                Toggle <strong>Joint Paths</strong> to see how rocker point <code>E</code> drives
+                second coupler <code>EF</code>.
+              </li>
+            </ol>
+            <div class="card-actions">
+              <a id="example-link-watt2" class="btn-launch" href="./?example=watt2-series">
+                Open in Linkage Studio →
+              </a>
+              <span class="params-inline">Ground: O2, O4, O6 · Driven rocker: O4–B–E</span>
+            </div>
+          </article>
+
+          <article class="example-card">
+            <div class="example-meta">
+              <span class="pill">Example 4 · Inverse Synthesis</span>
+              <span>Atlas Lookup · Multi-Worker jDE + LM · Cognates</span>
+            </div>
+            <h3>Inverse 4-Bar Synthesis for a Closed D-Curve</h3>
+            <p>
+              Start from a target D-shaped path (equivalent to a straight-line pick-and-place
+              trajectory) with hard constraints: full 360° crank rotation and maximum link length
+              <code>Lmax = 160 mm</code>. Linkage Studio seeds from a precomputed Fourier shape
+              atlas, runs self-adaptive Differential Evolution (jDE) across Web Workers, and
+              polishes the top candidates with Levenberg–Marquardt.
+            </p>
+            <ol class="steps">
+              <li>
+                Click <strong>Run Synthesis</strong> on the <strong>Run</strong> tab (Quick effort
+                takes ~5 s).
+              </li>
+              <li>
+                Select any candidate in <strong>Results</strong> to inspect the color- and
+                width-coded deviation overlay along the target.
+              </li>
+              <li>
+                Click <strong>Show Cognates</strong> to generate the two Roberts–Chebyshev cognates
+                tracing the identical curve with different ground pivots, then click
+                <strong>Open in Forward Mode</strong> to fine-tune.
+              </li>
+            </ol>
+            <div class="card-actions">
+              <a
+                id="example-link-inverse"
+                class="btn-launch"
+                href="./?example=inverse-d-curve"
+              >
+                Open in Linkage Studio →
+              </a>
+              <span class="params-inline">Target: 96-pt closed D-curve · Lmax ≤ 160 mm</span>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <section id="kinematics" aria-labelledby="heading-kinematics">
+        <h2 id="heading-kinematics">Conventions &amp; Kinematics Reference</h2>
+        <div class="two-col">
+          <div class="info-box">
+            <h3>Coordinate &amp; Unit Conventions</h3>
+            <p>
+              Internal geometry is stored in <strong>millimetres (mm)</strong> with
+              <code>+x</code> right and <code>+y</code> up. Display units can be switched to inches
+              (<code>in</code>) at any time, and numeric inputs accept expressions such as
+              <code>120/2+5</code> or unit suffixes like <code>3in</code>.
+            </p>
+            <p>
+              Crank angle <code>θ</code> is measured counter-clockwise from <code>+x</code> for link
+              <code>O2A</code>. Angles are displayed in degrees and solved in radians.
+            </p>
+          </div>
+          <div class="info-box">
+            <h3>Diagnostics Formulas</h3>
+            <p>
+              <strong>Grashof condition:</strong> with shortest link <code>s</code>, longest
+              <code>l</code>, and remaining <code>p, q</code>, the crank rotates fully iff
+              <code>s + l ≤ p + q</code> and <code>s</code> is either the crank or ground link.
+            </p>
+            <p>
+              <strong>Transmission angle μ:</strong> for an RR dyad with link lengths
+              <code>L1, L2</code> spanning distance <code>d</code>,
+              <code>cos(μ) = (L1² + L2² − d²) / (2·L1·L2)</code>. Values below 40° (configurable)
+              trigger a diagnostic warning.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section id="shortcuts" aria-labelledby="heading-shortcuts">
+        <h2 id="heading-shortcuts">Keyboard Shortcuts &amp; Accessibility</h2>
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Shortcut</th>
+              <th scope="col">Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><kbd>Space</kbd></td>
+              <td>Play / Pause crank animation</td>
+            </tr>
+            <tr>
+              <td><kbd>←</kbd> / <kbd>→</kbd></td>
+              <td>Step crank angle by −1° / +1° (when canvas or workspace is active)</td>
+            </tr>
+            <tr>
+              <td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></td>
+              <td>Undo / Redo (150-step history)</td>
+            </tr>
+            <tr>
+              <td><kbd>F</kbd></td>
+              <td>Fit mechanism and curve to viewport</td>
+            </tr>
+            <tr>
+              <td><kbd>G</kbd></td>
+              <td>Toggle grid snap</td>
+            </tr>
+            <tr>
+              <td><kbd>1</kbd> / <kbd>2</kbd></td>
+              <td>Switch between Forward and Inverse modes</td>
+            </tr>
+            <tr>
+              <td><kbd>Tab</kbd> → Joint button → Arrow keys</td>
+              <td>Nudge any joint by 1 mm (<kbd>Shift</kbd>+Arrow for 5 mm) via keyboard</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="io-offline" aria-labelledby="heading-io">
+        <h2 id="heading-io">CAD Export, Sharing &amp; Offline Mode</h2>
+        <div class="two-col">
+          <div class="info-box">
+            <h3>Exports &amp; Share Links</h3>
+            <p>
+              <strong>DXF (AutoCAD R12 ASCII):</strong> 1 unit = 1 mm with separate layers
+              <code>LINKS</code>, <code>PIVOTS</code>, <code>CURVE</code>, and <code>TARGET</code>.
+            </p>
+            <p>
+              <strong>SVG / PNG / Animated GIF:</strong> Vector drawings in mm, static canvas
+              snapshots, or looped GIF89a cycle animations encoded entirely in your browser.
+            </p>
+            <p>
+              <strong>Share Links:</strong> Sessions deflate-compress directly into the URL hash
+              (<code>#s=…</code>) with zero backend servers.
+            </p>
+          </div>
+          <div class="info-box">
+            <h3>Offline PWA Support</h3>
+            <p>
+              After your first visit, Linkage Studio installs a Service Worker that caches the
+              workbench, documentation, and any shape atlas loaded in Inverse mode.
+            </p>
+            <p>
+              You can keep designing, simulating, exporting DXF/SVG/GIF files, and running inverse
+              synthesis completely offline. Named saves and autosave persist locally in
+              <code>localStorage</code>.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <footer class="docs-footer">
+        <span>Linkage Studio — Browser-only planar linkage kinematics &amp; synthesis</span>
+        <a href="./">Return to Workbench</a>
+      </footer>
+    </main>
+  </body>
+</html>

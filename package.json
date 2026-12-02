@@ -13,7 +13,8 @@
     "test:e2e": "pnpm --filter @linkage-studio/web test:e2e",
     "atlas:build": "node tools/atlas/build-atlas.mjs",
     "bench": "pnpm --filter @linkage-studio/synth exec vitest run bench/profile.bench.test.ts",
-    "check:size": "node scripts/check-bundle-size.mjs"
+    "check:size": "node scripts/check-bundle-size.mjs",
+    "check:lighthouse": "node scripts/check-lighthouse.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.22.0",
@@ -21,6 +22,7 @@
     "eslint": "^9.22.0",
     "eslint-plugin-svelte": "^3.2.2",
     "globals": "^16.0.0",
+    "lighthouse": "^13.6.0",
     "svelte-eslint-parser": "^1.0.2",
     "typescript": "^5.8.2",
     "typescript-eslint": "^8.26.1",

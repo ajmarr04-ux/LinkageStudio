@@ -10,6 +10,7 @@
 
   let open = $state(false);
   let menuEl: HTMLDivElement | undefined = $state();
+  let triggerEl: HTMLButtonElement | undefined = $state();
   let saveName = $state('');
   let saves = $state<NamedSave[]>([]);
 
@@ -19,6 +20,13 @@
       studio.showNotice(`Storage error: ${res.error}`, 'warning');
     }
     saves = res.value ?? [];
+  }
+
+  function closePopover(restoreFocus = false) {
+    open = false;
+    if (restoreFocus) {
+      triggerEl?.focus();
+    }
   }
 
   function toggleOpen() {
@@ -43,7 +51,7 @@
   function handleLoad(item: NamedSave) {
     studio.loadSession(item.doc);
     studio.showNotice(`Loaded "${item.name}"`, 'info');
-    open = false;
+    closePopover();
   }
 
   function handleDelete(item: NamedSave) {
@@ -57,7 +65,15 @@
 
   function handleWindowClick(e: MouseEvent) {
     if (open && menuEl && !menuEl.contains(e.target as Node)) {
-      open = false;
+      closePopover();
+    }
+  }
+
+  function handlePopoverKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closePopover(true);
     }
   }
 </script>
@@ -66,6 +82,7 @@
 
 <div class="menu-wrap" bind:this={menuEl}>
   <button
+    bind:this={triggerEl}
     type="button"
     id="btn-saves-menu"
     class="btn-top"
@@ -78,7 +95,13 @@
   </button>
 
   {#if open}
-    <div class="popover" role="dialog" aria-label="Saved linkages">
+    <div
+      class="popover"
+      role="dialog"
+      aria-label="Saved linkages"
+      tabindex="-1"
+      onkeydown={handlePopoverKeydown}
+    >
       <div class="pop-header">
         <strong>Saved Linkages</strong>
         <span class="count mono">{saves.length}/{MAX_NAMED_SAVES}</span>
@@ -88,6 +111,7 @@
         <input
           id="input-save-name"
           type="text"
+          aria-label="Save name"
           placeholder="Name current linkage…"
           maxlength="48"
           bind:value={saveName}

@@ -9,9 +9,13 @@
   import { studio } from '../state/studio.svelte.js';
   import { inverse } from '../state/inverse.svelte.js';
   import { copyTextToClipboard, downloadBlob, downloadTextFile } from '../io/download.js';
+  import GifExportDialog from './GifExportDialog.svelte';
 
   let open = $state(false);
+  let gifDialogOpen = $state(false);
   let menuEl: HTMLDivElement | undefined = $state();
+  let triggerEl: HTMLButtonElement | undefined = $state();
+  let dropdownEl: HTMLDivElement | undefined = $state();
   let fileInputEl: HTMLInputElement | undefined = $state();
 
   function baseFilename(): string {
@@ -19,11 +23,18 @@
     return `linkage-${slug}`;
   }
 
+  function closeMenu(restoreFocus = false) {
+    open = false;
+    if (restoreFocus) {
+      triggerEl?.focus();
+    }
+  }
+
   function handleExportJSON() {
     const doc = studio.toSessionDocument();
     downloadTextFile(`${baseFilename()}.json`, JSON.stringify(doc, null, 2) + '\n', 'application/json');
     studio.showNotice('Exported session JSON', 'success');
-    open = false;
+    closeMenu();
   }
 
   function handleExportSVG() {
@@ -34,7 +45,7 @@
     });
     downloadTextFile(`${baseFilename()}.svg`, svg, 'image/svg+xml');
     studio.showNotice('Exported SVG (mm)', 'success');
-    open = false;
+    closeMenu();
   }
 
   function handleExportDXF() {
@@ -45,18 +56,18 @@
     });
     downloadTextFile(`${baseFilename()}.dxf`, dxf, 'application/dxf');
     studio.showNotice('Exported AutoCAD R12 DXF (1 unit = 1 mm)', 'success');
-    open = false;
+    closeMenu();
   }
 
   function handleExportCSV() {
     const csv = exportSweepCSV(studio.mechanism, studio.sweep, studio.unit);
     downloadTextFile(`${baseFilename()}.csv`, csv, 'text/csv');
     studio.showNotice('Exported curve & joint samples CSV', 'success');
-    open = false;
+    closeMenu();
   }
 
   async function handleExportPNG() {
-    open = false;
+    closeMenu();
     if (!studio.canvasSnapshotFn) {
       studio.showNotice('Canvas is not ready for snapshot', 'error');
       return;
@@ -70,6 +81,11 @@
     studio.showNotice('Exported PNG snapshot', 'success');
   }
 
+  function handleOpenGifDialog() {
+    closeMenu();
+    gifDialogOpen = true;
+  }
+
   async function handleCopyTable(format: 'markdown' | 'tsv') {
     const text = exportParameterTable(studio.mechanism, studio.diagnostics, studio.unit, format);
     const ok = await copyTextToClipboard(text);
@@ -79,11 +95,11 @@
         : 'Clipboard copy failed',
       ok ? 'success' : 'error',
     );
-    open = false;
+    closeMenu();
   }
 
   function triggerImportJSON() {
-    open = false;
+    closeMenu();
     fileInputEl?.click();
   }
 
@@ -107,15 +123,54 @@
 
   function handleWindowClick(e: MouseEvent) {
     if (open && menuEl && !menuEl.contains(e.target as Node)) {
-      open = false;
+      closeMenu();
     }
   }
+
+  function handleMenuKeydown(e: KeyboardEvent) {
+    if (!open || !dropdownEl) return;
+    const items = Array.from(
+      dropdownEl.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'),
+    );
+    if (items.length === 0) return;
+
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeMenu(true);
+      return;
+    }
+
+    const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      e.stopPropagation();
+      items[(idx + 1 + items.length) % items.length]?.focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      e.stopPropagation();
+      items[(idx - 1 + items.length) % items.length]?.focus();
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      items[0]?.focus();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      items[items.length - 1]?.focus();
+    }
+  }
+
+  $effect(() => {
+    if (open && dropdownEl) {
+      dropdownEl.querySelector<HTMLButtonElement>('button[role="menuitem"]')?.focus();
+    }
+  });
 </script>
 
 <svelte:window onclick={handleWindowClick} />
 
 <div class="menu-wrap" bind:this={menuEl}>
   <button
+    bind:this={triggerEl}
     type="button"
     id="btn-export-menu"
     class="btn-top"
@@ -131,11 +186,19 @@
     type="file"
     accept=".json,application/json"
     class="sr-only"
+    aria-label="Import session JSON file"
     onchange={handleFileSelected}
   />
 
   {#if open}
-    <div class="dropdown" role="menu" aria-label="Export options">
+    <div
+      bind:this={dropdownEl}
+      class="dropdown"
+      role="menu"
+      aria-label="Export options"
+      tabindex="-1"
+      onkeydown={handleMenuKeydown}
+    >
       <button type="button" id="export-dxf" role="menuitem" onclick={handleExportDXF}>
         <span>DXF (R12 CAD)</span>
         <span class="ext">.dxf</span>
@@ -152,7 +215,11 @@
         <span>PNG Snapshot</span>
         <span class="ext">.png</span>
       </button>
-      <div class="sep"></div>
+      <button type="button" id="export-gif" role="menuitem" onclick={handleOpenGifDialog}>
+        <span>Animated GIF…</span>
+        <span class="ext">.gif</span>
+      </button>
+      <div class="sep" role="separator"></div>
       <button type="button" id="export-json" role="menuitem" onclick={handleExportJSON}>
         <span>Save Session JSON</span>
         <span class="ext">.json</span>
@@ -161,7 +228,7 @@
         <span>Import Session JSON…</span>
         <span class="ext">↑</span>
       </button>
-      <div class="sep"></div>
+      <div class="sep" role="separator"></div>
       <button type="button" id="copy-md-table" role="menuitem" onclick={() => handleCopyTable('markdown')}>
         <span>Copy Table (Markdown)</span>
         <span class="ext">MD</span>
@@ -173,6 +240,15 @@
     </div>
   {/if}
 </div>
+
+<GifExportDialog
+  open={gifDialogOpen}
+  filename={baseFilename()}
+  onClose={() => {
+    gifDialogOpen = false;
+    triggerEl?.focus();
+  }}
+/>
 
 <style>
   .menu-wrap {

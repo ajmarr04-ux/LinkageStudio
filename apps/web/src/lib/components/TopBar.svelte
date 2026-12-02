@@ -6,6 +6,15 @@
   import ExportMenu from './ExportMenu.svelte';
   import SavesMenu from './SavesMenu.svelte';
 
+  interface Props {
+    isOffline?: boolean;
+    updateAvailable?: boolean;
+    onApplyUpdate?: () => void;
+  }
+
+  let { isOffline = false, updateAvailable = false, onApplyUpdate }: Props = $props();
+
+  const docsUrl = `${import.meta.env.BASE_URL}docs.html`;
   const typePresets = $derived(getPresetsByType(studio.mechanism.type));
 
   function handleMechanismChange(e: Event) {
@@ -127,11 +136,30 @@
   </div>
 
   <div class="group">
+    {#if isOffline}
+      <span class="offline-pill" id="offline-indicator" role="status" title="Working offline from cached app">
+        Offline
+      </span>
+    {/if}
+
+    {#if updateAvailable && onApplyUpdate}
+      <button
+        type="button"
+        id="btn-sw-update"
+        class="btn-top btn-primary"
+        onclick={onApplyUpdate}
+        title="Reload to apply the latest Linkage Studio update"
+      >
+        Update
+      </button>
+    {/if}
+
     <div class="segmented" role="group" aria-label="Display units">
       <button
         type="button"
         id="unit-mm"
         class:active={studio.unit === 'mm'}
+        aria-pressed={studio.unit === 'mm'}
         onclick={() => (studio.unit = 'mm')}
       >
         mm
@@ -140,6 +168,7 @@
         type="button"
         id="unit-in"
         class:active={studio.unit === 'in'}
+        aria-pressed={studio.unit === 'in'}
         onclick={() => (studio.unit = 'in')}
       >
         in
@@ -186,13 +215,22 @@
     <SavesMenu />
     <ExportMenu />
 
+    <a
+      id="link-docs"
+      class="btn-link"
+      href={docsUrl}
+      title="Documentation and worked examples"
+    >
+      Docs
+    </a>
+
     <button
       type="button"
       id="btn-theme"
       class="btn-icon"
       onclick={() => studio.toggleTheme()}
       title="Toggle light/dark theme"
-      aria-label="Toggle theme"
+      aria-label={studio.theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
     >
       {studio.theme === 'light' ? '☾' : '☀'}
     </button>
@@ -260,5 +298,38 @@
   .undo-group {
     display: flex;
     gap: 4px;
+  }
+
+  .btn-link {
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    text-decoration: none;
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .btn-link:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+  }
+
+  .offline-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: var(--warning-soft);
+    color: var(--warning);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
   }
 </style>

@@ -3,6 +3,7 @@ import {
   MECHANISM_PRESETS,
   analyzeMechanism,
   degToRad,
+  encodeGif,
   exportMechanismDXF,
   exportMechanismSVG,
   exportParameterTable,
@@ -194,5 +195,63 @@ describe('Exporters (DXF R12, SVG, CSV, Parameter Table)', () => {
     const tsv = exportParameterTable(mech, diag, 'in', 'tsv');
     expect(tsv).toContain('Parameter\tValue');
     expect(tsv).toContain('Units\tin');
+  });
+
+  it('encodes valid animated GIF89a binary with loop extension and multiple frames', () => {
+    const width = 24;
+    const height = 16;
+    const makeFrame = (r: number, g: number, b: number) => {
+      const rgba = new Uint8ClampedArray(width * height * 4);
+      for (let i = 0; i < width * height; i++) {
+        const stripe = i % width < width / 2;
+        rgba[i * 4] = stripe ? r : 250;
+        rgba[i * 4 + 1] = stripe ? g : 251;
+        rgba[i * 4 + 2] = stripe ? b : 252;
+        rgba[i * 4 + 3] = 255;
+      }
+      return { rgba, delayCs: 5 };
+    };
+
+    const gif = encodeGif({
+      width,
+      height,
+      frames: [makeFrame(29, 78, 216), makeFrame(217, 70, 38), makeFrame(4, 120, 87)],
+      loop: 0,
+    });
+
+    // Header "GIF89a"
+    const header = new TextDecoder().decode(gif.subarray(0, 6));
+    expect(header).toBe('GIF89a');
+
+    // Logical screen dimensions (little-endian)
+    expect(gif[6]! | (gif[7]! << 8)).toBe(width);
+    expect(gif[8]! | (gif[9]! << 8)).toBe(height);
+
+    // Netscape 2.0 application extension
+    const asLatin1 = Array.from(gif, (b) => String.fromCharCode(b)).join('');
+    expect(asLatin1).toContain('NETSCAPE2.0');
+
+    // Trailer byte 0x3B
+    expect(gif[gif.length - 1]).toBe(0x3b);
+
+    // Count Graphic Control Extensions (0x21 0xF9 0x04) == 3 frames
+    let gceCount = 0;
+    for (let i = 0; i < gif.length - 3; i++) {
+      if (gif[i] === 0x21 && gif[i + 1] === 0xf9 && gif[i + 2] === 0x04) {
+        gceCount++;
+      }
+    }
+    expect(gceCount).toBe(3);
+  });
+
+  it('rejects invalid GIF inputs', () => {
+    expect(() => encodeGif({ width: 0, height: 10, frames: [] })).toThrow();
+    expect(() =>
+      encodeGif({
+        width: 4,
+        height: 4,
+        frames: [{ rgba: new Uint8ClampedArray(8), delayCs: 5 }],
+      }),
+    ).toThrow();
   });
 });

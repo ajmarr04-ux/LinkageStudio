@@ -153,6 +153,7 @@
         value={thetaDeg}
         oninput={handleScrub}
         aria-label="Crank angle in degrees"
+        aria-valuetext={`${thetaDeg.toFixed(1)} degrees`}
       />
     </div>
   </div>

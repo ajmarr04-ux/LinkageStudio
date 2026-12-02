@@ -50,5 +50,8 @@ jobs:
       - name: Install Playwright Chromium
         run: pnpm --filter @linkage-studio/web exec playwright install --with-deps chromium
 
-      - name: Playwright smoke & inverse E2E tests
+      - name: Playwright smoke, inverse & polish E2E tests
         run: pnpm test:e2e
+
+      - name: Lighthouse Performance & Accessibility check (>= 90)
+        run: pnpm check:lighthouse

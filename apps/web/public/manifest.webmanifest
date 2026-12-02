@@ -1,0 +1,18 @@
+{
+  "name": "Linkage Studio",
+  "short_name": "Linkage Studio",
+  "description": "Browser-only planar 4-bar and 6-bar linkage kinematics & inverse path synthesis workbench.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f4f6f8",
+  "theme_color": "#1d4ed8",
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -12,8 +12,8 @@
   --border-strong: #b8c4d4;
 
   --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
+  --text-secondary: #334155;
+  --text-muted: #4b5563;
 
   --accent: #1d4ed8;
   --accent-hover: #1e40af;
@@ -26,6 +26,13 @@
   --warning-soft: rgba(180, 83, 9, 0.12);
   --danger: #be123c;
   --danger-soft: rgba(190, 18, 60, 0.12);
+
+  --toast-success-bg: #047857;
+  --toast-success-fg: #ffffff;
+  --toast-warning-bg: #92400e;
+  --toast-warning-fg: #ffffff;
+  --toast-error-bg: #be123c;
+  --toast-error-fg: #ffffff;
 
   --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
   --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.08);
@@ -43,12 +50,12 @@
   --border-strong: #3e4d63;
 
   --text-primary: #edf2f7;
-  --text-secondary: #9fb0c7;
-  --text-muted: #7688a1;
+  --text-secondary: #b6c4d6;
+  --text-muted: #94a3b8;
 
   --accent: #3b82f6;
   --accent-hover: #60a5fa;
-  --accent-soft: rgba(59, 130, 246, 0.16);
+  --accent-soft: rgba(59, 130, 246, 0.18);
 
   --curve-color: #f97316;
   --success: #34d399;
@@ -57,6 +64,13 @@
   --warning-soft: rgba(251, 191, 36, 0.14);
   --danger: #fb7185;
   --danger-soft: rgba(251, 113, 133, 0.14);
+
+  --toast-success-bg: #065f46;
+  --toast-success-fg: #ecfdf5;
+  --toast-warning-bg: #78350f;
+  --toast-warning-fg: #fef3c7;
+  --toast-error-bg: #9f1239;
+  --toast-error-fg: #fff1f2;
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
   --shadow-md: 0 6px 16px rgba(0, 0, 0, 0.35);
@@ -112,9 +126,38 @@ button:hover:not(:disabled) {
 
 button:focus-visible,
 input:focus-visible,
-select:focus-visible {
+select:focus-visible,
+a:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline-offset: 2px;
+}
+
+.skip-link {
+  position: fixed;
+  top: -48px;
+  left: 12px;
+  z-index: 100;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+  text-decoration: none;
+  box-shadow: var(--shadow-md);
+}
+
+.skip-link:focus {
+  top: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
 }
 
 button:disabled {
