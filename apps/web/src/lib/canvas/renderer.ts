@@ -145,6 +145,7 @@ const JOINT_DISPLAY_LABELS: Record<MechanismJointId, string> = {
   D: 'D',
   E: 'E',
   F: 'F',
+  S: 'S',
   P: 'P',
 };
 
@@ -168,6 +169,8 @@ function isJointLocked(jid: MechanismJointId, locks: ParamLocks): boolean {
       return locks.e && locks.f;
     case 'D':
       return locks.d2 && locks.f;
+    case 'S':
+      return false;
     case 'P':
       return locks.P;
   }
@@ -337,8 +340,13 @@ export function renderCanvas(
     ctx.lineWidth = 1.4;
     const count = Math.min(24, Math.max(1, scene.ghostCount));
     for (let i = 0; i < count; i++) {
-      const gTheta = scene.mechanism.params.theta0 + (i * TWO_PI) / count;
-      const gPose = solveMechanismPose(scene.mechanism, gTheta);
+      const gInput =
+        scene.mechanism.type === 'actuatorFourBar'
+          ? scene.mechanism.params.minLength +
+            (i / Math.max(1, count - 1)) *
+              (scene.mechanism.params.maxLength - scene.mechanism.params.minLength)
+          : scene.mechanism.params.theta0 + (i * TWO_PI) / count;
+      const gPose = solveMechanismPose(scene.mechanism, gInput);
       if (!gPose.assembled) continue;
 
       ctx.beginPath();
@@ -520,13 +528,36 @@ export function renderCanvas(
     ctx.restore();
   }
 
-  // Primary bars
+  // Slider guide line (dashed rail) for RRP mechanisms
+  if (mechanism.type === 'sliderCrank' || mechanism.type === 'sixbarSlider') {
+    const q = mechanism.params.guideOrigin;
+    const ang = mechanism.params.guideAngleRad;
+    const ux = Math.cos(ang);
+    const uy = Math.sin(ang);
+    const extent = Math.max(200, (width + height) / Math.max(cam.zoom, 0.2));
+    const [gx1, gy1] = toScr(q[0] - ux * extent, q[1] - uy * extent);
+    const [gx2, gy2] = toScr(q[0] + ux * extent, q[1] + uy * extent);
+
+    ctx.save();
+    ctx.strokeStyle = pal.groundLine;
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([7, 5]);
+    ctx.beginPath();
+    ctx.moveTo(gx1, gy1);
+    ctx.lineTo(gx2, gy2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Primary bars (and telescopic actuator cylinder)
   const groupColor: Record<string, string> = {
     crank: pal.crank,
     coupler1: pal.coupler1Stroke,
     rocker1: pal.rocker1,
     coupler2: pal.coupler2Stroke,
     rocker2: pal.rocker2,
+    slider: pal.rocker1,
+    actuator: '#b45309',
   };
   for (const link of topo.links) {
     if (link.group === 'ground') continue;
@@ -535,6 +566,48 @@ export function renderCanvas(
     if (!p1 || !p2 || !Number.isFinite(p1[0]) || !Number.isFinite(p2[0])) continue;
     const [x1, y1] = toScr(p1[0], p1[1]);
     const [x2, y2] = toScr(p2[0], p2[1]);
+
+    if (link.group === 'actuator' && mechanism.type === 'actuatorFourBar') {
+      // Draw telescopic cylinder: thick barrel (length = minLength * 0.85) + piston rod
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const scrLen = Math.hypot(dx, dy);
+      if (scrLen > 1) {
+        const ux = dx / scrLen;
+        const uy = dy / scrLen;
+        const barrelPx = Math.min(scrLen * 0.88, mechanism.params.minLength * 0.85 * cam.zoom);
+        const bx = x1 + ux * barrelPx;
+        const by = y1 + uy * barrelPx;
+
+        ctx.save();
+        // Piston rod
+        ctx.strokeStyle = '#d97706';
+        ctx.lineWidth = 3.2;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+
+        // Outer cylinder barrel
+        ctx.strokeStyle = '#92400e';
+        ctx.lineWidth = 8.5;
+        ctx.lineCap = 'butt';
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#f59e0b';
+        ctx.lineWidth = 4.5;
+        ctx.beginPath();
+        ctx.moveTo(x1 + ux * 2, y1 + uy * 2);
+        ctx.lineTo(bx - ux * 2, by - uy * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+      continue;
+    }
 
     ctx.save();
     ctx.strokeStyle = groupColor[link.group] ?? pal.coupler1Stroke;
@@ -548,6 +621,35 @@ export function renderCanvas(
     ctx.restore();
   }
 
+  // Prismatic slider block overlay
+  if (topo.sliderJoints && topo.sliderJoints.length > 0) {
+    for (const sj of topo.sliderJoints) {
+      const pt = pose.joints[sj];
+      if (!pt || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) continue;
+      const [sx, sy] = toScr(pt[0], pt[1]);
+      let screenAngle = 0;
+      if (mechanism.type === 'sliderCrank' || mechanism.type === 'sixbarSlider') {
+        screenAngle = -mechanism.params.guideAngleRad;
+      } else if (mechanism.type === 'invertedSliderCrank') {
+        const o4 = pose.joints['O4'];
+        if (o4 && Number.isFinite(o4[0])) {
+          screenAngle = -Math.atan2(pt[1] - o4[1], pt[0] - o4[0]);
+        }
+      }
+      ctx.save();
+      ctx.translate(sx, sy);
+      ctx.rotate(screenAngle);
+      ctx.fillStyle = pal.jointFill;
+      ctx.strokeStyle = pal.rocker1;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.roundRect(-12, -8, 24, 16, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
   // Unassembled dyad indicator circles (User Story 3)
   if (!pose.assembled) {
     ctx.save();
@@ -555,7 +657,14 @@ export function renderCanvas(
     ctx.lineWidth = 1.25;
     ctx.setLineDash([4, 4]);
 
-    if (pose.failedDyad === 0) {
+    if (
+      pose.failedDyad === 0 &&
+      (mechanism.type === 'fourbar' ||
+        mechanism.type === 'watt1' ||
+        mechanism.type === 'watt2' ||
+        mechanism.type === 'stephenson3' ||
+        mechanism.type === 'sixbarSlider')
+    ) {
       const aPt = pose.joints['A'];
       const o4Pt = pose.joints['O4'];
       if (aPt && o4Pt) {
@@ -568,7 +677,10 @@ export function renderCanvas(
         ctx.arc(o4x, o4y, mechanism.params.c * cam.zoom, 0, TWO_PI);
         ctx.stroke();
       }
-    } else if (pose.failedDyad === 1 && mechanism.type !== 'fourbar') {
+    } else if (
+      pose.failedDyad === 1 &&
+      (mechanism.type === 'watt2' || mechanism.type === 'stephenson3')
+    ) {
       const drvId = mechanism.type === 'watt2' ? 'E' : 'C';
       const drvPt = pose.joints[drvId];
       const o6Pt = pose.joints['O6'];

@@ -141,6 +141,10 @@ export class MechanismEvaluator {
   evaluate(v: Float64Array, branches: readonly Branch[], out: FitnessResult): void {
     this.evaluations++;
     const type = this.mechanismType;
+    if (type !== 'fourbar' && type !== 'watt2' && type !== 'stephenson3') {
+      this.evaluateGeneric(v, branches, out);
+      return;
+    }
     const c = this.constraints;
     const lMin = c.minLinkLength;
     const lMax = c.maxLinkLength;
@@ -541,6 +545,244 @@ export class MechanismEvaluator {
     out.theta0Rad = theta0Rad;
     out.timingMaxMm = timingMaxMm;
     out.precisionMaxMm = precisionMaxMm;
+    out.peakTorqueNm = peakTorqueNm;
+    out.peakAccelMmS2 = peakAccelMmS2;
+  }
+
+  /**
+   * Generic compiled-plan fitness evaluation for v2.2 mechanisms
+   * (Watt I, slider-crank, inverted slider-crank, 6-bar slider, and actuator 4-bar).
+   */
+  private evaluateGeneric(v: Float64Array, branches: readonly Branch[], out: FitnessResult): void {
+    const type = this.mechanismType;
+    const c = this.constraints;
+    const lMin = c.minLinkLength;
+    const lMax = c.maxLinkLength;
+    const box = c.boundingBox;
+    const pc = c.pivotConstraints ?? {};
+
+    const mech = vectorToMechanism(type, v, branches, 0);
+    let violation = 0;
+
+    // Extract bar lengths and ground pivots for basic bounds
+    const barLengths: number[] = [];
+    const groundPts: Array<[number, number]> = [];
+    if (mech.type === 'sliderCrank') {
+      const p = mech.params;
+      groundPts.push(p.O2);
+      barLengths.push(p.a, p.b);
+      violation += computePivotViolation(p.O2[0], p.O2[1], pc.O2);
+    } else if (mech.type === 'invertedSliderCrank') {
+      const p = mech.params;
+      groundPts.push(p.O2, p.O4);
+      barLengths.push(Math.hypot(p.O4[0] - p.O2[0], p.O4[1] - p.O2[1]), p.a, p.slotLength);
+      violation += computePivotViolation(p.O2[0], p.O2[1], pc.O2);
+      violation += computePivotViolation(p.O4[0], p.O4[1], pc.O4);
+    } else if (mech.type === 'watt1') {
+      const p = mech.params;
+      groundPts.push(p.O2, p.O4);
+      barLengths.push(Math.hypot(p.O4[0] - p.O2[0], p.O4[1] - p.O2[1]), p.a, p.b, p.c, p.e, p.f);
+      violation += computePivotViolation(p.O2[0], p.O2[1], pc.O2);
+      violation += computePivotViolation(p.O4[0], p.O4[1], pc.O4);
+    } else if (mech.type === 'sixbarSlider') {
+      const p = mech.params;
+      groundPts.push(p.O2, p.O4);
+      barLengths.push(Math.hypot(p.O4[0] - p.O2[0], p.O4[1] - p.O2[1]), p.a, p.b, p.c, p.e);
+      violation += computePivotViolation(p.O2[0], p.O2[1], pc.O2);
+      violation += computePivotViolation(p.O4[0], p.O4[1], pc.O4);
+    } else if (mech.type === 'actuatorFourBar') {
+      const p = mech.params;
+      groundPts.push(p.O2, p.O4, p.O6);
+      barLengths.push(
+        Math.hypot(p.O4[0] - p.O2[0], p.O4[1] - p.O2[1]),
+        Math.hypot(p.O6[0] - p.O4[0], p.O6[1] - p.O4[1]),
+        p.a,
+        p.b,
+        p.c,
+      );
+      violation += computePivotViolation(p.O2[0], p.O2[1], pc.O2);
+      violation += computePivotViolation(p.O4[0], p.O4[1], pc.O4);
+      violation += computePivotViolation(p.O6[0], p.O6[1], pc.O6);
+      if (p.maxLength <= p.minLength + 1e-6) {
+        violation += 10 + Math.abs(p.minLength - p.maxLength);
+      }
+      if (c.actuatorBoundsMm) {
+        if (p.minLength < c.actuatorBoundsMm[0]) violation += c.actuatorBoundsMm[0] - p.minLength;
+        if (p.maxLength > c.actuatorBoundsMm[1]) violation += p.maxLength - c.actuatorBoundsMm[1];
+      }
+    }
+
+    let minBar = Infinity;
+    let maxBar = 0;
+    for (const L of barLengths) {
+      if (L < lMin) violation += lMin - L;
+      if (lMax !== null && L > lMax) violation += L - lMax;
+      if (L < minBar) minBar = L;
+      if (L > maxBar) maxBar = L;
+    }
+    const lengthRatio = maxBar / Math.max(minBar, 1e-6);
+
+    const sw = sweepMechanism(mech, { numSamples: this.scratch.sweepCount, mode: 'crank' });
+    const n = sw.sampleCount;
+    let assembledCount = 0;
+    let minMu = Math.PI;
+    let maxPressureRad = 0;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const gp of groundPts) {
+      if (gp[0] < minX) minX = gp[0];
+      if (gp[0] > maxX) maxX = gp[0];
+      if (gp[1] < minY) minY = gp[1];
+      if (gp[1] > maxY) maxY = gp[1];
+    }
+
+    for (let i = 0; i < n; i++) {
+      this.scratch.sweepPx[i] = sw.px[i]!;
+      this.scratch.sweepPy[i] = sw.py[i]!;
+      if (sw.assembled[i] === 1) {
+        assembledCount++;
+        for (const muArr of sw.mu) {
+          const mv = muArr[i]!;
+          if (Number.isFinite(mv)) {
+            const eff = Math.min(mv, Math.PI - mv);
+            if (eff < minMu) minMu = eff;
+          }
+        }
+        if (sw.pressureAngles) {
+          for (const paArr of sw.pressureAngles) {
+            const pa = paArr[i]!;
+            if (Number.isFinite(pa) && pa > maxPressureRad) maxPressureRad = pa;
+          }
+        }
+        for (const tr of Object.values(sw.jointTracks)) {
+          const x = tr.x[i]!;
+          const y = tr.y[i]!;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+
+    const isActuator = mech.type === 'actuatorFourBar';
+    const fullyAssembled = assembledCount === n;
+    if ((c.fullRotation || isActuator) && !fullyAssembled) {
+      violation += 20 * (1 - assembledCount / n) + 5;
+    }
+
+    if (box !== null && assembledCount > 0) {
+      violation += computeBoxViolation(minX, maxX, minY, maxY, box);
+    }
+
+    const minMuDeg = Number.isFinite(minMu) ? radToDeg(minMu) : 0;
+    if (c.minTransmissionAngleHard && minMuDeg < c.minTransmissionAngleDeg) {
+      violation += (c.minTransmissionAngleDeg - minMuDeg) * 0.5;
+    }
+
+    let rmsMm = 1e6;
+    let matchedScale = 1;
+    const theta0Rad = 0;
+
+    if (assembledCount >= 16) {
+      const compactCount = fullyAssembled
+        ? n
+        : (() => {
+            let k = 0;
+            for (let i = 0; i < n; i++) {
+              if (sw.assembled[i] === 1) {
+                this.scratch.sweepPx[k] = sw.px[i]!;
+                this.scratch.sweepPy[k] = sw.py[i]!;
+                k++;
+              }
+            }
+            return k;
+          })();
+
+      const isClosedCurve = !isActuator && fullyAssembled && this.target.closed;
+      if (isClosedCurve) {
+        const resampled = resampleFloat64CurveArcLength(
+          this.scratch.sweepPx,
+          this.scratch.sweepPy,
+          compactCount,
+          this.target.n,
+          true,
+          this.scratch.resX,
+          this.scratch.resY,
+          this.scratch.cumLen,
+        );
+        if (resampled) {
+          const err = evaluateClosedCurveError(
+            this.scratch.resX,
+            this.scratch.resY,
+            this.target,
+            this.placement,
+            this.scratch,
+            false,
+          );
+          rmsMm = err.rmsMm;
+          matchedScale = err.scale;
+        }
+      } else {
+        const err = evaluateOpenCurveError(
+          this.scratch.sweepPx,
+          this.scratch.sweepPy,
+          compactCount,
+          this.target,
+          this.placement,
+          this.scratch,
+          false,
+        );
+        rmsMm = err.rmsMm;
+        matchedScale = err.scale;
+      }
+    }
+
+    let softPenalty = 0;
+    if (!c.minTransmissionAngleHard && minMuDeg < c.minTransmissionAngleDeg) {
+      softPenalty += (c.minTransmissionAngleDeg - minMuDeg) * 0.25;
+    }
+    if (lengthRatio > c.maxLengthRatio) {
+      softPenalty += (lengthRatio - c.maxLengthRatio) * 0.5;
+    }
+    const maxPaDeg = c.maxPressureAngleDeg ?? 30;
+    const actualPaDeg = radToDeg(maxPressureRad);
+    if (actualPaDeg > maxPaDeg) {
+      softPenalty += (actualPaDeg - maxPaDeg) * 0.3;
+    }
+
+    let peakTorqueNm = 0;
+    let peakAccelMmS2 = 0;
+    if (this.hasDynamicConstraints && fullyAssembled) {
+      const kin = sweepKinematics(mech, sw);
+      const kinetics = evaluateKineticsSweep(mech, sw, kin, this.loads, this.rpm);
+      peakTorqueNm = Math.abs(kinetics.summary.peakTorqueNm);
+      peakAccelMmS2 = kinetics.summary.peakAccelMmS2;
+      if (c.maxPeakTorqueNm && peakTorqueNm > c.maxPeakTorqueNm) {
+        softPenalty += ((peakTorqueNm - c.maxPeakTorqueNm) / Math.max(c.maxPeakTorqueNm, 1e-3)) * 20;
+      }
+      if (c.maxPeakAccelMmS2 && peakAccelMmS2 > c.maxPeakAccelMmS2) {
+        softPenalty +=
+          ((peakAccelMmS2 - c.maxPeakAccelMmS2) / Math.max(c.maxPeakAccelMmS2, 1)) * 20;
+      }
+    }
+
+    out.feasible = violation <= 1e-9 && Number.isFinite(rmsMm) && rmsMm < 1e5;
+    out.violation = violation;
+    out.rmsMm = rmsMm;
+    out.objective = rmsMm + softPenalty;
+    out.minMuRad = minMu;
+    out.lengthRatio = lengthRatio;
+    out.minX = Number.isFinite(minX) ? minX : 0;
+    out.maxX = Number.isFinite(maxX) ? maxX : 0;
+    out.minY = Number.isFinite(minY) ? minY : 0;
+    out.maxY = Number.isFinite(maxY) ? maxY : 0;
+    out.matchedScale = matchedScale;
+    out.theta0Rad = theta0Rad;
+    out.timingMaxMm = 0;
+    out.precisionMaxMm = 0;
     out.peakTorqueNm = peakTorqueNm;
     out.peakAccelMmS2 = peakAccelMmS2;
   }

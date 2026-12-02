@@ -93,6 +93,7 @@ export type WorkerOutMessage =
       bestRmsMm: number | null;
       bestFeasible: boolean;
       topRaw: SerializedRawCandidate[];
+      previewCandidate?: SynthesisCandidate;
     }
   | {
       type: 'migration-export';
@@ -329,6 +330,15 @@ function runIslandAsync(msg: Extract<WorkerInMessage, { type: 'start-island' }>)
         bestRmsMm: best.fitness.feasible ? best.fitness.rmsMm : null,
         bestFeasible: best.fitness.feasible,
         topRaw: serializeTopRaw(island, resampled.diagonal, 4),
+        previewCandidate: finalizeCandidate(
+          { vector: best.x, branches: best.branches, fitness: best.fitness },
+          0,
+          resampled,
+          msg.target.placement,
+          msg.constraints,
+          evaluator,
+          false,
+        ),
       });
     }
 

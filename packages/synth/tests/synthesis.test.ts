@@ -109,7 +109,8 @@ describe('4-bar synthesis pipeline (Milestone 3)', () => {
     const feasible = res.candidates.filter((c) => c.feasible);
     expect(feasible.length).toBeGreaterThan(0);
     for (const c of feasible) {
-      const p = c.params;
+      if (c.mechanism.type !== 'fourbar') continue;
+      const p = c.mechanism.params;
       const d = Math.hypot(p.O4[0] - p.O2[0], p.O4[1] - p.O2[1]);
       const pDist = Math.hypot(p.P[0], p.P[1]);
       expect(d).toBeLessThanOrEqual(95 + 1e-6);
@@ -189,9 +190,11 @@ describe('4-bar synthesis pipeline (Milestone 3)', () => {
     });
 
     expect(r1.candidates[0]!.rmsMm).toBeCloseTo(r2.candidates[0]!.rmsMm, 10);
-    expect(r1.candidates[0]!.params.a).toBeCloseTo(r2.candidates[0]!.params.a, 10);
-    expect(r1.candidates[0]!.params.b).toBeCloseTo(r2.candidates[0]!.params.b, 10);
-    expect(r1.candidates[0]!.params.c).toBeCloseTo(r2.candidates[0]!.params.c, 10);
+    if (r1.candidates[0]!.mechanism.type === 'fourbar' && r2.candidates[0]!.mechanism.type === 'fourbar') {
+      expect(r1.candidates[0]!.mechanism.params.a).toBeCloseTo(r2.candidates[0]!.mechanism.params.a, 10);
+      expect(r1.candidates[0]!.mechanism.params.b).toBeCloseTo(r2.candidates[0]!.mechanism.params.b, 10);
+      expect(r1.candidates[0]!.mechanism.params.c).toBeCloseTo(r2.candidates[0]!.mechanism.params.c, 10);
+    }
   });
 
   it('refines a perturbed linkage with LM (IR-4 Refine current)', () => {

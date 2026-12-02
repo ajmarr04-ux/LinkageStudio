@@ -1,12 +1,10 @@
-import type {
-  FourBarParams,
-  MechanismConfig,
-  MechanismType,
-  TargetPath,
+import {
+  preprocessTarget,
+  type FourBarParams,
+  type MechanismConfig,
+  type MechanismType,
+  type TargetPath,
 } from '@linkage-studio/core';
-import { createEmptyFitness, MechanismEvaluator } from './fitness.js';
-import { preprocessTargetForSynthesis } from './pipeline.js';
-import { finalizeCandidate, rankAndDedupeRaw, type RawCandidate } from './rank.js';
 import {
   EFFORT_BUDGET_MS,
   type SynthesisCandidate,
@@ -15,6 +13,44 @@ import {
   type SynthesisProgress,
 } from './types.js';
 import type { SerializedRawCandidate, WorkerInMessage, WorkerOutMessage } from './worker.js';
+
+function dedupeSerializedRaw(
+  rawList: SerializedRawCandidate[],
+  targetDiagonal: number,
+  maxKeep: number,
+  minNormDist: number,
+): SerializedRawCandidate[] {
+  const sorted = [...rawList].sort((a, b) => {
+    if (a.feasible !== b.feasible) return a.feasible ? -1 : 1;
+    if (!a.feasible) return a.violation - b.violation;
+    return a.rmsMm - b.rmsMm;
+  });
+  const scale = Math.max(1, targetDiagonal);
+  const kept: SerializedRawCandidate[] = [];
+  for (const cand of sorted) {
+    if (kept.length >= maxKeep) break;
+    let dup = false;
+    for (const k of kept) {
+      if (cand.x.length !== k.x.length) continue;
+      let sameBranch = cand.branches.length === k.branches.length;
+      for (let i = 0; sameBranch && i < cand.branches.length; i++) {
+        if (cand.branches[i] !== k.branches[i]) sameBranch = false;
+      }
+      if (!sameBranch) continue;
+      let sumSq = 0;
+      for (let i = 0; i < cand.x.length; i++) {
+        const d = (cand.x[i]! - k.x[i]!) / scale;
+        sumSq += d * d;
+      }
+      if (Math.sqrt(sumSq / Math.max(1, cand.x.length)) < minNormDist) {
+        dup = true;
+        break;
+      }
+    }
+    if (!dup) kept.push(cand);
+  }
+  return kept;
+}
 
 export interface PoolAtlasStatus {
   loaded: boolean;
@@ -35,10 +71,12 @@ export class SynthesisWorkerPool {
   private atlasUrls = new Map<MechanismType, string>();
   private atlasStatuses = new Map<MechanismType, PoolAtlasStatus>();
 
+  constructor(private readonly workerFactory: () => Worker) {}
+
   private ensureWorkers(count: number): Worker[] {
     const targetCount = Math.max(1, Math.min(6, count));
     while (this.workers.length < targetCount) {
-      const w = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
+      const w = this.workerFactory();
       this.workers.push(w);
       for (const [mechType, url] of this.atlasUrls.entries()) {
         const msg: WorkerInMessage = { type: 'load-atlas', mechanismType: mechType, url };
@@ -138,7 +176,15 @@ export class SynthesisWorkerPool {
 
     const totalBudgetMs = options.timeBudgetMs ?? EFFORT_BUDGET_MS[options.effort];
     const searchBudgetMs = Math.max(400, totalBudgetMs * 0.88);
-    const resampled = preprocessTargetForSynthesis(target);
+    const resampled = preprocessTarget(
+      target.points.length >= 2
+        ? target
+        : {
+            ...target,
+            closed: false,
+            points: (target.precision ?? []).map((p) => p.point),
+          },
+    );
 
     onProgress?.({
       stage: 'atlas',
@@ -152,6 +198,7 @@ export class SynthesisWorkerPool {
 
     const evalsByWorker = new Array<number>(workers.length).fill(0);
     const topRawByWorker: SerializedRawCandidate[][] = workers.map(() => []);
+    const previewByWorker: Array<SynthesisCandidate | null> = workers.map(() => null);
 
     await new Promise<void>((resolve, reject) => {
       let finishedCount = 0;
@@ -179,25 +226,9 @@ export class SynthesisWorkerPool {
               if (bestRms === null || r.rmsMm < bestRms) bestRms = r.rmsMm;
             }
           }
-          if (rawForType.length === 0) continue;
-          const previewEval = new MechanismEvaluator(
-            t, resampled, target.placement, constraints, 256, target,
-          );
-          const rawCands: RawCandidate[] = rawForType.map((r) => {
-            const fit = createEmptyFitness();
-            fit.feasible = r.feasible;
-            fit.violation = r.violation;
-            fit.rmsMm = r.rmsMm;
-            fit.objective = r.rmsMm;
-            fit.minMuRad = r.minMuRad;
-            fit.theta0Rad = r.theta0Rad;
-            return { vector: Float64Array.from(r.x), branches: [...r.branches], fitness: fit };
-          });
-          const deduped = rankAndDedupeRaw(rawCands, resampled.diagonal, 2, 0.02);
-          for (let idx = 0; idx < deduped.length; idx++) {
-            previewCands.push(
-              finalizeCandidate(deduped[idx]!, idx, resampled, target.placement, constraints, previewEval, false),
-            );
+          for (const wi of wIndices) {
+            const pc = previewByWorker[wi];
+            if (pc) previewCands.push(pc);
           }
         }
 
@@ -215,7 +246,7 @@ export class SynthesisWorkerPool {
           evaluations: totalEvals,
           bestRmsMm: bestRms,
           bestFeasible: bestFeas,
-          candidates: previewCands,
+          candidates: previewCands.slice(0, 6),
         });
       };
 
@@ -232,6 +263,9 @@ export class SynthesisWorkerPool {
           if (data.type === 'island-progress') {
             evalsByWorker[assign.workerIdx] = data.evaluations;
             topRawByWorker[assign.workerIdx] = data.topRaw;
+            if (data.previewCandidate) {
+              previewByWorker[assign.workerIdx] = data.previewCandidate;
+            }
             const now = performance.now();
             if (now - lastEmit >= 200) {
               lastEmit = now;
@@ -298,17 +332,7 @@ export class SynthesisWorkerPool {
     const polishPromises = types.map((t, typeIdx) => {
       const wIndices = workersByType.get(t) ?? [];
       const rawForType = wIndices.flatMap((wi) => topRawByWorker[wi]!);
-      const mergedRaw: RawCandidate[] = rawForType.map((r) => {
-        const fit = createEmptyFitness();
-        fit.feasible = r.feasible;
-        fit.violation = r.violation;
-        fit.rmsMm = r.rmsMm;
-        fit.objective = r.rmsMm;
-        fit.minMuRad = r.minMuRad;
-        fit.theta0Rad = r.theta0Rad;
-        return { vector: Float64Array.from(r.x), branches: [...r.branches], fitness: fit };
-      });
-      const topForPolish = rankAndDedupeRaw(mergedRaw, resampled.diagonal, 10, 0.02);
+      const topForPolish = dedupeSerializedRaw(rawForType, resampled.diagonal, 10, 0.02);
 
       return new Promise<{ candidates: SynthesisCandidate[]; evaluations: number }>(
         (resolve, reject) => {
@@ -333,7 +357,7 @@ export class SynthesisWorkerPool {
             constraints,
             loads: options.loads,
             rpm: options.rpm,
-            rawList: topForPolish.map((r) => ({ x: Array.from(r.vector), branches: [...r.branches] })),
+            rawList: topForPolish.map((r) => ({ x: r.x, branches: [...r.branches] })),
           };
           w.postMessage(msg);
         },

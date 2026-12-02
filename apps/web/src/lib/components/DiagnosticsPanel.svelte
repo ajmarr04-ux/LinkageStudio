@@ -27,17 +27,24 @@
 </script>
 
 <div class="diag-panel" id="diagnostics-panel">
-  <!-- FR-10 & FR-11: Grashof & Full Rotation -->
+  <!-- FR-10 & FR-11: Grashof, Solve Class & Full Rotation -->
   <section class="card">
     <div class="card-head">
-      <h2>Grashof Classification</h2>
-      <span id="diag-grashof-class" class="badge {grashofBadge(d.grashof.classification)}">
-        {d.grashof.classification}
-      </span>
+      <h2>{d.grashofLoops.length > 0 ? 'Grashof Classification' : 'Mechanism Status'}</h2>
+      <div style="display:flex; gap:4px; align-items:center;">
+        {#if d.solveClass}
+          <span class="badge badge-neutral" id="diag-solve-class">{d.solveClass}</span>
+        {/if}
+        {#if d.grashofLoops.length > 0}
+          <span id="diag-grashof-class" class="badge {grashofBadge(d.grashof.classification)}">
+            {d.grashof.classification}
+          </span>
+        {/if}
+      </div>
     </div>
 
     <div class="stat-row">
-      <span>Full Crank Rotation (360°)</span>
+      <span>{d.inputKind === 'actuator' ? 'Full Stroke Assembled' : 'Full Crank Rotation (360°)'}</span>
       <span
         id="diag-full-rotation"
         class="badge {d.fullRotation ? 'badge-success' : 'badge-danger'}"
@@ -68,6 +75,75 @@
       </div>
     {/each}
   </section>
+
+  <!-- v2.2 Slider Diagnostics -->
+  {#if d.sliderDiagnostics && d.sliderDiagnostics.length > 0}
+    <section class="card" id="diag-slider-card">
+      <div class="card-head">
+        <h2>Slider Diagnostics</h2>
+        {#if d.sliderDiagnostics.some((s) => s.warning)}
+          <span class="badge badge-warning" id="diag-pressure-warning">
+            High α (&gt; {studio.pressureWarningDeg}°)
+          </span>
+        {:else}
+          <span class="badge badge-success">OK</span>
+        {/if}
+      </div>
+      {#each d.sliderDiagnostics as sd (sd.jointId)}
+        <div class="stat-row">
+          <span>Slider {sd.jointId} Stroke</span>
+          <strong class="mono" id="diag-slider-stroke">{fmtLen(sd.strokeMm)}</strong>
+        </div>
+        {#if sd.timeRatio !== null}
+          <div class="stat-row">
+            <span>Quick-Return Time Ratio (Q)</span>
+            <strong class="mono" id="diag-time-ratio">{sd.timeRatio.toFixed(3)} : 1</strong>
+          </div>
+        {/if}
+        <div class="stat-row">
+          <span>Max Pressure Angle (α)</span>
+          <strong class="mono" id="diag-pressure-max">{fmtDeg(sd.maxPressureAngleRad)}</strong>
+        </div>
+      {/each}
+      <div class="stat-row">
+        <label for="pressure-threshold">Pressure angle limit</label>
+        <div class="thresh-wrap">
+          <input
+            id="pressure-threshold"
+            type="number"
+            class="mono"
+            min="5"
+            max="80"
+            step="5"
+            bind:value={studio.pressureWarningDeg}
+          />
+          <span>°</span>
+        </div>
+      </div>
+    </section>
+  {/if}
+
+  <!-- v2.2 Actuator Diagnostics -->
+  {#if d.actuatorDiagnostics}
+    <section class="card" id="diag-actuator-card">
+      <div class="card-head">
+        <h2>Linear Actuator</h2>
+        <span class="badge badge-neutral mono">{fmtLen(d.actuatorDiagnostics.strokeMm)} stroke</span>
+      </div>
+      <div class="stat-row">
+        <span>Retracted (ℓmin)</span>
+        <strong class="mono">{fmtLen(d.actuatorDiagnostics.minLengthMm)}</strong>
+      </div>
+      <div class="stat-row">
+        <span>Extended (ℓmax)</span>
+        <strong class="mono">{fmtLen(d.actuatorDiagnostics.maxLengthMm)}</strong>
+      </div>
+      <div class="stat-row">
+        <span>Assembled Stroke</span>
+        <strong class="mono">{(d.actuatorDiagnostics.assembledFraction * 100).toFixed(1)}%</strong>
+      </div>
+    </section>
+  {/if}
 
   <!-- FR-12: Transmission Angle per loop -->
   <section class="card">

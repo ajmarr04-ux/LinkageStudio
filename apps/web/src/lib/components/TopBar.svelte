@@ -113,9 +113,20 @@
         value={studio.mechanism.type}
         onchange={handleMechanismChange}
       >
-        <option value="fourbar">4-Bar</option>
-        <option value="watt2">Watt II (6-Bar)</option>
-        <option value="stephenson3">Stephenson III (6-Bar)</option>
+        <optgroup label="4-Bar & 6-Bar (Revolute)">
+          <option value="fourbar">4-Bar</option>
+          <option value="watt1">Watt I (6-Bar)</option>
+          <option value="watt2">Watt II (6-Bar)</option>
+          <option value="stephenson3">Stephenson III (6-Bar)</option>
+        </optgroup>
+        <optgroup label="Slider (Prismatic)">
+          <option value="sliderCrank">Slider-Crank</option>
+          <option value="invertedSliderCrank">Inverted Slider (Whitworth)</option>
+          <option value="sixbarSlider">6-Bar Slider</option>
+        </optgroup>
+        <optgroup label="Linear Actuator">
+          <option value="actuatorFourBar">Cylinder-Driven 4-Bar</option>
+        </optgroup>
       </select>
     </label>
 

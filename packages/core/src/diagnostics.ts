@@ -1,4 +1,5 @@
 import type {
+  ActuatorDiagnostics,
   AngleRange,
   Bounds2D,
   DeadPoint,
@@ -11,7 +12,9 @@ import type {
   MechanismDiagnostics,
   MechanismSweepResult,
   MechanismUnassembledRange,
+  SliderJointDiagnostics,
   SweepResult,
+  Vec2,
 } from './types.js';
 import {
   findCrankLimitAngles,
@@ -19,8 +22,8 @@ import {
   solveFourBarPose,
   solveMechanismPose,
 } from './solver.js';
-import { getMechanismTopology } from './plan.js';
-import { TWO_PI, degToRad } from './units.js';
+import { createSolvePlan, getMechanismTopology } from './plan.js';
+import { TWO_PI, degToRad, normalizeAngleRad } from './units.js';
 
 const GRASHOF_TOL = 1e-7;
 
@@ -158,6 +161,8 @@ function makeBounds(minX: number, maxX: number, minY: number, maxY: number): Bou
 export interface DiagnosticsOptions {
   /** Warning threshold for minimum transmission angle in degrees (default 40) */
   transmissionWarningDeg?: number;
+  /** Warning threshold for maximum slider pressure angle in degrees (default 30) */
+  pressureWarningDeg?: number;
 }
 
 /**
@@ -298,21 +303,50 @@ export function analyzeFourBar(
 }
 
 /**
- * FR-11: Full-rotation check for any mechanism (4-bar, Watt II, Stephenson III).
- * Uses Loop 1 analytic check + 1440-sample verification across all loops.
+ * FR-11: Full-rotation (or full-stroke for actuators) check for any supported mechanism.
  */
 export function checkMechanismFullRotation(mechanism: MechanismConfig): boolean {
   if (mechanism.type === 'fourbar') {
     return checkFullRotation(mechanism.params);
   }
 
+  if (mechanism.type === 'actuatorFourBar') {
+    const p = mechanism.params;
+    if (p.maxLength <= p.minLength || p.a <= 1e-9 || p.b <= 1e-9 || p.c <= 1e-9) return false;
+    const N = 180;
+    const step = (p.maxLength - p.minLength) / (N - 1);
+    for (let i = 0; i < N; i++) {
+      const pose = solveMechanismPose(mechanism, p.minLength + i * step);
+      if (!pose.assembled) return false;
+    }
+    return true;
+  }
+
+  if (mechanism.type === 'sliderCrank') {
+    const p = mechanism.params;
+    if (p.a <= 1e-9 || p.b <= 1e-9) return false;
+    // Analytic full-rotation check for slider-crank: max perp distance from O2 to guide + a <= b
+    const ux = Math.cos(p.guideAngleRad);
+    const uy = Math.sin(p.guideAngleRad);
+    const wx = p.guideOrigin[0] - p.O2[0];
+    const wy = p.guideOrigin[1] - p.O2[1];
+    const offset = Math.abs(-wx * uy + wy * ux);
+    return offset + p.a <= p.b + 1e-7 * Math.max(p.a, p.b, offset);
+  }
+
+  if (mechanism.type === 'invertedSliderCrank') {
+    const p = mechanism.params;
+    if (p.a <= 1e-9 || p.slotLength <= 1e-9) return false;
+    const d = Math.hypot(p.O4[0] - p.O2[0], p.O4[1] - p.O2[1]);
+    // Avoid pin A passing directly through pivot O4 (d === a)
+    return Math.abs(d - p.a) > 1e-6 * Math.max(d, p.a);
+  }
+
   const p = mechanism.params;
   const d = Math.hypot(p.O4[0] - p.O2[0], p.O4[1] - p.O2[1]);
-  if (d <= 1e-9 || p.a <= 1e-9 || p.b <= 1e-9 || p.c <= 1e-9 || p.f <= 1e-9) {
+  if (d <= 1e-9 || p.a <= 1e-9 || p.b <= 1e-9 || p.c <= 1e-9) {
     return false;
   }
-  const L2 = mechanism.type === 'watt2' ? mechanism.params.e : mechanism.params.d2;
-  if (L2 <= 1e-9) return false;
 
   // Quick Loop 1 analytic pre-check
   const rMin = Math.abs(d - p.a);
@@ -338,6 +372,7 @@ export function checkMechanismFullRotation(mechanism: MechanismConfig): boolean 
 function findMechanismUnassembledRanges(sweep: MechanismSweepResult): MechanismUnassembledRange[] {
   if (sweep.mode !== 'crank' || sweep.sampleCount === 0) return [];
   const N = sweep.sampleCount;
+  const isActuator = sweep.inputKind === 'actuator';
   const ranges: MechanismUnassembledRange[] = [];
   let activeFailed: 0 | 1 | 2 = 0;
   let start = 0;
@@ -355,42 +390,99 @@ function findMechanismUnassembledRanges(sweep: MechanismSweepResult): MechanismU
     }
   }
   if (activeFailed !== 0) {
-    ranges.push({ start, end: sweep.thetas[0]! + TWO_PI, failedDyad: activeFailed });
+    const endVal = isActuator ? sweep.thetas[N - 1]! : sweep.thetas[0]! + TWO_PI;
+    ranges.push({ start, end: endVal, failedDyad: activeFailed });
   }
   return ranges;
 }
 
 /**
- * Compute all FR-10..FR-15 diagnostics for any supported mechanism (4-bar, Watt II, Stephenson III).
+ * Refine the crank angle of a discrete extremum using 3-point parabolic interpolation.
+ */
+function refineExtremumTheta(
+  values: Float64Array,
+  thetas: Float64Array,
+  assembled: Uint8Array,
+  idx: number,
+  N: number,
+): number {
+  const prev = (idx - 1 + N) % N;
+  const next = (idx + 1) % N;
+  if (assembled[prev] !== 1 || assembled[next] !== 1) return thetas[idx]!;
+  const y0 = values[prev]!;
+  const y1 = values[idx]!;
+  const y2 = values[next]!;
+  if (!Number.isFinite(y0) || !Number.isFinite(y1) || !Number.isFinite(y2)) return thetas[idx]!;
+  const denom = y0 - 2 * y1 + y2;
+  if (Math.abs(denom) <= 1e-15) return thetas[idx]!;
+  const delta = Math.max(-0.5, Math.min(0.5, 0.5 * (y0 - y2) / denom));
+  const step = TWO_PI / N;
+  return normalizeAngleRad(thetas[idx]! + delta * step);
+}
+
+/**
+ * Compute all FR-10..FR-15 & v2.2 slider/actuator diagnostics for any supported mechanism.
  */
 export function analyzeMechanism(
   mechanism: MechanismConfig,
   sweep: MechanismSweepResult,
   options: DiagnosticsOptions = {},
 ): MechanismDiagnostics {
-  const p = mechanism.params;
-  const d1 = Math.hypot(p.O4[0] - p.O2[0], p.O4[1] - p.O2[1]);
-  const grashof1 = classifyGrashof(d1, p.a, p.b, p.c);
-  const grashofLoops: Array<{ label: string; info: GrashofInfo }> = [
-    { label: 'Loop 1 (O₂–A–B–O₄)', info: grashof1 },
-  ];
+  const plan = createSolvePlan(mechanism);
+  const topo = getMechanismTopology(mechanism.type);
+  const isActuator = plan.inputKind === 'actuator';
 
-  // For Watt II, Loop 2 (O4–E–F–O6) is also a 4-bar driven by rocker O4E
-  if (mechanism.type === 'watt2') {
-    const wp = mechanism.params;
-    const d2Ground = Math.hypot(wp.O6[0] - wp.O4[0], wp.O6[1] - wp.O4[1]);
-    const rO4E = Math.hypot(wp.E[0], wp.E[1]);
-    if (d2Ground > 1e-9 && rO4E > 1e-9) {
-      grashofLoops.push({
-        label: 'Loop 2 (O₄–E–F–O₆)',
-        info: classifyGrashof(d2Ground, rO4E, wp.e, wp.f),
-      });
+  // Loop 1 Grashof info where applicable
+  let grashof1: GrashofInfo;
+  const grashofLoops: Array<{ label: string; info: GrashofInfo }> = [];
+
+  if (
+    mechanism.type === 'fourbar' ||
+    mechanism.type === 'watt1' ||
+    mechanism.type === 'watt2' ||
+    mechanism.type === 'stephenson3' ||
+    mechanism.type === 'sixbarSlider'
+  ) {
+    const p = mechanism.params;
+    const d1 = Math.hypot(p.O4[0] - p.O2[0], p.O4[1] - p.O2[1]);
+    grashof1 = classifyGrashof(d1, p.a, p.b, p.c);
+    grashofLoops.push({ label: 'Loop 1 (O₂–A–B–O₄)', info: grashof1 });
+
+    if (mechanism.type === 'watt2') {
+      const wp = mechanism.params;
+      const d2Ground = Math.hypot(wp.O6[0] - wp.O4[0], wp.O6[1] - wp.O4[1]);
+      const rO4E = Math.hypot(wp.E[0], wp.E[1]);
+      if (d2Ground > 1e-9 && rO4E > 1e-9) {
+        grashofLoops.push({
+          label: 'Loop 2 (O₄–E–F–O₆)',
+          info: classifyGrashof(d2Ground, rO4E, wp.e, wp.f),
+        });
+      }
     }
+  } else if (mechanism.type === 'actuatorFourBar') {
+    const p = mechanism.params;
+    const d46 = Math.hypot(p.O6[0] - p.O4[0], p.O6[1] - p.O4[1]);
+    grashof1 = classifyGrashof(d46, p.a, p.b, p.c);
+    grashofLoops.push({ label: 'Driven 4-Bar (O₄–A–B–O₆)', info: grashof1 });
+  } else {
+    // Slider-crank or inverted slider-crank: synthetic Grashof placeholder
+    const a = mechanism.params.a;
+    grashof1 = {
+      classification: 'crank-rocker',
+      d: 0,
+      s: a,
+      l: a,
+      p: a,
+      q: a,
+      margin: 0,
+      shortestLink: 'crank',
+      crankCanRotateFully: checkMechanismFullRotation(mechanism),
+    };
   }
 
   const fullRotation = checkMechanismFullRotation(mechanism);
   const thresholdRad = degToRad(options.transmissionWarningDeg ?? 40);
-  const topo = getMechanismTopology(mechanism.type);
+  const pressureThresholdRad = degToRad(options.pressureWarningDeg ?? 30);
   const dyadCount = sweep.mu.length;
 
   const dyadMinMu = new Array<number>(dyadCount).fill(Infinity);
@@ -404,15 +496,15 @@ export function analyzeMechanism(
   let pMinY = Infinity;
   let pMaxY = -Infinity;
 
-  let fMinX = Math.min(p.O2[0], p.O4[0]);
-  let fMaxX = Math.max(p.O2[0], p.O4[0]);
-  let fMinY = Math.min(p.O2[1], p.O4[1]);
-  let fMaxY = Math.max(p.O2[1], p.O4[1]);
-  if (mechanism.type !== 'fourbar') {
-    fMinX = Math.min(fMinX, mechanism.params.O6[0]);
-    fMaxX = Math.max(fMaxX, mechanism.params.O6[0]);
-    fMinY = Math.min(fMinY, mechanism.params.O6[1]);
-    fMaxY = Math.max(fMaxY, mechanism.params.O6[1]);
+  let fMinX = Infinity;
+  let fMaxX = -Infinity;
+  let fMinY = Infinity;
+  let fMaxY = -Infinity;
+  for (const pt of Object.values(plan.groundJoints)) {
+    if (pt[0] < fMinX) fMinX = pt[0];
+    if (pt[0] > fMaxX) fMaxX = pt[0];
+    if (pt[1] < fMinY) fMinY = pt[1];
+    if (pt[1] > fMaxY) fMaxY = pt[1];
   }
 
   let assembledCount = 0;
@@ -421,13 +513,18 @@ export function analyzeMechanism(
   let peakSpeedTheta = 0;
 
   const N = sweep.sampleCount;
-  const dTheta = N > 0 ? TWO_PI / N : 0;
+  const dQ = isActuator
+    ? N > 1
+      ? (sweep.thetas[N - 1]! - sweep.thetas[0]!) / (N - 1)
+      : 0
+    : N > 0
+      ? TWO_PI / N
+      : 0;
   const trackEntries = Object.values(sweep.jointTracks);
 
   for (let i = 0; i < N; i++) {
     const theta = sweep.thetas[i]!;
 
-    // Collect transmission angles for any assembled dyad (even if dyad 2 fails, dyad 1 may have mu)
     for (let dIdx = 0; dIdx < dyadCount; dIdx++) {
       const muVal = sweep.mu[dIdx]![i]!;
       if (Number.isFinite(muVal)) {
@@ -469,12 +566,13 @@ export function analyzeMechanism(
       arcLength += Math.hypot(dx, dy);
     }
 
-    if (sweep.mode === 'crank' && dTheta > 0) {
-      const prevIdx = (i - 1 + N) % N;
-      const nIdx = (i + 1) % N;
-      if (sweep.assembled[prevIdx] === 1 && sweep.assembled[nIdx] === 1) {
-        const vx = (sweep.px[nIdx]! - sweep.px[prevIdx]!) / (2 * dTheta);
-        const vy = (sweep.py[nIdx]! - sweep.py[prevIdx]!) / (2 * dTheta);
+    if (sweep.mode === 'crank' && dQ > 0) {
+      const prevIdx = isActuator ? Math.max(0, i - 1) : (i - 1 + N) % N;
+      const nIdx = isActuator ? Math.min(N - 1, i + 1) : (i + 1) % N;
+      const span = isActuator ? (nIdx - prevIdx) * dQ : 2 * dQ;
+      if (span > 0 && sweep.assembled[prevIdx] === 1 && sweep.assembled[nIdx] === 1) {
+        const vx = (sweep.px[nIdx]! - sweep.px[prevIdx]!) / span;
+        const vy = (sweep.py[nIdx]! - sweep.py[prevIdx]!) / span;
         const speed = Math.hypot(vx, vy);
         if (speed > peakSpeed) {
           peakSpeed = speed;
@@ -519,12 +617,117 @@ export function analyzeMechanism(
     });
   }
 
+  // Slider diagnostics (stroke, endpoints, quick-return time ratio, pressure angle)
+  let sliderDiagnostics: SliderJointDiagnostics[] | undefined;
+  if (topo.sliderJoints && topo.sliderJoints.length > 0 && sweep.sliderPositions && sweep.pressureAngles) {
+    sliderDiagnostics = [];
+    for (let sIdx = 0; sIdx < topo.sliderJoints.length; sIdx++) {
+      const jointId = topo.sliderJoints[sIdx]!;
+      const sArr = sweep.sliderPositions[sIdx]!;
+      const pArr = sweep.pressureAngles[sIdx]!;
+      const jTrack = sweep.jointTracks[jointId];
+
+      let minS = Infinity;
+      let maxS = -Infinity;
+      let minIdx = -1;
+      let maxIdx = -1;
+      let maxPa = -Infinity;
+      let maxPaInput = 0;
+
+      for (let i = 0; i < N; i++) {
+        if (sweep.assembled[i] !== 1) continue;
+        const sv = sArr[i]!;
+        if (Number.isFinite(sv)) {
+          if (sv < minS) {
+            minS = sv;
+            minIdx = i;
+          }
+          if (sv > maxS) {
+            maxS = sv;
+            maxIdx = i;
+          }
+        }
+        const pa = pArr[i]!;
+        if (Number.isFinite(pa) && pa > maxPa) {
+          maxPa = pa;
+          maxPaInput = sweep.thetas[i]!;
+        }
+      }
+
+      const valid = minIdx >= 0 && maxIdx >= 0;
+      const minPos: Vec2 =
+        valid && jTrack ? [jTrack.x[minIdx]!, jTrack.y[minIdx]!] : [NaN, NaN];
+      const maxPos: Vec2 =
+        valid && jTrack ? [jTrack.x[maxIdx]!, jTrack.y[maxIdx]!] : [NaN, NaN];
+      const minInput = valid
+        ? isActuator
+          ? sweep.thetas[minIdx]!
+          : refineExtremumTheta(sArr, sweep.thetas, sweep.assembled, minIdx, N)
+        : 0;
+      const maxInput = valid
+        ? isActuator
+          ? sweep.thetas[maxIdx]!
+          : refineExtremumTheta(sArr, sweep.thetas, sweep.assembled, maxIdx, N)
+        : 0;
+
+      let timeRatio: number | null = null;
+      if (mechanism.type === 'invertedSliderCrank' && fullRotation) {
+        const d = Math.hypot(
+          mechanism.params.O4[0] - mechanism.params.O2[0],
+          mechanism.params.O4[1] - mechanism.params.O2[1],
+        );
+        const a = mechanism.params.a;
+        const ratio = d > a ? a / d : d / a;
+        if (ratio > 0 && ratio < 1) {
+          const halfDiff = 2 * Math.asin(ratio);
+          timeRatio = (Math.PI + halfDiff) / (Math.PI - halfDiff);
+        } else {
+          timeRatio = 1;
+        }
+      } else if (valid && !isActuator && fullRotation) {
+        const dt1 = normalizeAngleRad(maxInput - minInput);
+        const dt2 = TWO_PI - dt1;
+        const lo = Math.min(dt1, dt2);
+        const hi = Math.max(dt1, dt2);
+        if (lo > 1e-6) {
+          timeRatio = hi / lo;
+        }
+      }
+
+      sliderDiagnostics.push({
+        jointId,
+        strokeMm: valid ? maxS - minS : 0,
+        minPos,
+        maxPos,
+        minInput,
+        maxInput,
+        timeRatio,
+        maxPressureAngleRad: Number.isFinite(maxPa) ? maxPa : NaN,
+        maxPressureAngleInput: maxPaInput,
+        thresholdRad: pressureThresholdRad,
+        warning: Number.isFinite(maxPa) ? maxPa > pressureThresholdRad : true,
+      });
+    }
+  }
+
+  let actuatorDiagnostics: ActuatorDiagnostics | undefined;
+  if (mechanism.type === 'actuatorFourBar') {
+    actuatorDiagnostics = {
+      minLengthMm: mechanism.params.minLength,
+      maxLengthMm: mechanism.params.maxLength,
+      strokeMm: mechanism.params.maxLength - mechanism.params.minLength,
+      assembledFraction: N > 0 ? assembledCount / N : 0,
+    };
+  }
+
   const deadPoints = findMechanismLimitAngles(mechanism);
   const unassembledRanges = findMechanismUnassembledRanges(sweep);
   const hasAssembled = assembledCount > 0;
 
   return {
     type: mechanism.type,
+    inputKind: plan.inputKind,
+    solveClass: plan.solveClass,
     grashofLoops,
     grashof: grashof1,
     fullRotation,
@@ -537,6 +740,8 @@ export function analyzeMechanism(
       thresholdRad,
       warning: anyWarning || !hasAssembled,
     },
+    ...(sliderDiagnostics ? { sliderDiagnostics } : {}),
+    ...(actuatorDiagnostics ? { actuatorDiagnostics } : {}),
     deadPoints,
     unassembledRanges,
     curveStats: {

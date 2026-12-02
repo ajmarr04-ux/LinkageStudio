@@ -44,9 +44,34 @@ function precacheManifestPlugin(): Plugin {
   };
 }
 
+const SYNTH_WORKER_ENTRY = resolve(__dirname, '../../packages/synth/src/worker.ts');
+
+function synthWorkerUrlPlugin(): Plugin {
+  const virtualId = 'virtual:synth-worker-url';
+  const resolvedId = '\0' + virtualId;
+  let isBuild = false;
+  return {
+    name: 'linkage-studio-synth-worker-url',
+    configResolved(config) {
+      isBuild = config.command === 'build';
+    },
+    resolveId(id) {
+      if (id === virtualId) return resolvedId;
+      return null;
+    },
+    load(id) {
+      if (id !== resolvedId) return null;
+      if (isBuild) {
+        return `export const synthWorkerUrl = new URL('./assets/synth-worker.js', document.baseURI).href;`;
+      }
+      return `export const synthWorkerUrl = ${JSON.stringify(`/@fs${SYNTH_WORKER_ENTRY}`)};`;
+    },
+  };
+}
+
 export default defineConfig({
   base: process.env.VITE_BASE_PATH ?? '/',
-  plugins: [svelte(), precacheManifestPlugin()],
+  plugins: [svelte(), synthWorkerUrlPlugin(), precacheManifestPlugin()],
   build: {
     target: 'es2022',
     sourcemap: true,
@@ -54,6 +79,13 @@ export default defineConfig({
       input: {
         main: resolve(__dirname, 'index.html'),
         docs: resolve(__dirname, 'docs.html'),
+        synthWorker: SYNTH_WORKER_ENTRY,
+      },
+      output: {
+        entryFileNames(chunkInfo) {
+          if (chunkInfo.name === 'synthWorker') return 'assets/synth-worker.js';
+          return 'assets/[name]-[hash].js';
+        },
       },
     },
   },

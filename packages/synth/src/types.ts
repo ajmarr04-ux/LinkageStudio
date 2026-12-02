@@ -7,10 +7,8 @@ import type {
   MechanismType,
   PivotConstraint,
   SessionLoads,
-  Stephenson3Params,
   TargetPath,
   Vec2,
-  Watt2Params,
 } from '@linkage-studio/core';
 
 export type EffortPreset = 'quick' | 'normal' | 'thorough';
@@ -36,6 +34,10 @@ export interface SynthesisConstraints {
   minTransmissionAngleDeg: number;
   /** If true, minTransmissionAngleDeg is enforced as a hard constraint across all loops */
   minTransmissionAngleHard: boolean;
+  /** Optional max pressure angle for prismatic sliders in degrees (default 30) */
+  maxPressureAngleDeg?: number;
+  /** Optional catalogue actuator stroke bounds [lMin, lMax] in mm */
+  actuatorBoundsMm?: [number, number] | null;
   /** Hard: optional mechanism bounding box (all joints over full cycle) */
   boundingBox: Bounds2D | null;
   /** If true, timing pins are enforced as hard tolerance constraints; otherwise soft penalty */
@@ -73,7 +75,7 @@ export interface SynthesisCandidate {
   id: string;
   mechanismType: MechanismType;
   mechanism: MechanismConfig;
-  params: FourBarParams | Watt2Params | Stephenson3Params;
+  params: MechanismConfig['params'];
   feasible: boolean;
   totalViolation: number;
   rmsMm: number;

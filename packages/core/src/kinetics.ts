@@ -49,25 +49,36 @@ export function getDefaultLinkCentroidLocal(
   mechanism: MechanismConfig,
   linkId: MovingLinkId,
 ): Vec2 {
-  const p = mechanism.params;
-  if (linkId === 'crank') return [p.a * 0.5, 0];
+  if (linkId === 'crank') return [mechanism.params.a * 0.5, 0];
   if (linkId === 'coupler1') {
-    if (mechanism.type === 'fourbar') {
-      return [(p.b + mechanism.params.P[0]) / 3, mechanism.params.P[1] / 3];
+    if (mechanism.type === 'fourbar' || mechanism.type === 'sliderCrank' || mechanism.type === 'actuatorFourBar') {
+      return [(mechanism.params.b + mechanism.params.P[0]) / 3, mechanism.params.P[1] / 3];
     }
-    if (mechanism.type === 'stephenson3') {
-      return [(p.b + mechanism.params.C[0]) / 3, mechanism.params.C[1] / 3];
+    if (mechanism.type === 'stephenson3' || mechanism.type === 'watt1') {
+      return [(mechanism.params.b + mechanism.params.C[0]) / 3, mechanism.params.C[1] / 3];
     }
-    return [p.b * 0.5, 0];
+    if (mechanism.type === 'watt2' || mechanism.type === 'sixbarSlider') {
+      return [mechanism.params.b * 0.5, 0];
+    }
+    return [0, 0];
   }
   if (linkId === 'rocker1') {
-    if (mechanism.type === 'watt2') {
-      return [(p.c + mechanism.params.E[0]) / 3, mechanism.params.E[1] / 3];
+    if (mechanism.type === 'watt2' || mechanism.type === 'watt1' || mechanism.type === 'sixbarSlider') {
+      return [(mechanism.params.c + mechanism.params.E[0]) / 3, mechanism.params.E[1] / 3];
     }
-    return [p.c * 0.5, 0];
+    if (mechanism.type === 'invertedSliderCrank') {
+      return [
+        (mechanism.params.slotLength + mechanism.params.P[0]) / 3,
+        mechanism.params.P[1] / 3,
+      ];
+    }
+    if (mechanism.type === 'fourbar' || mechanism.type === 'stephenson3' || mechanism.type === 'actuatorFourBar') {
+      return [mechanism.params.c * 0.5, 0];
+    }
+    return [0, 0];
   }
   if (linkId === 'coupler2') {
-    if (mechanism.type === 'watt2') {
+    if (mechanism.type === 'watt2' || mechanism.type === 'watt1' || mechanism.type === 'sixbarSlider') {
       return [(mechanism.params.e + mechanism.params.P[0]) / 3, mechanism.params.P[1] / 3];
     }
     if (mechanism.type === 'stephenson3') {
@@ -75,8 +86,12 @@ export function getDefaultLinkCentroidLocal(
     }
   }
   if (linkId === 'rocker2') {
-    if (mechanism.type === 'watt2') return [mechanism.params.f * 0.5, 0];
-    if (mechanism.type === 'stephenson3') return [mechanism.params.f * 0.5, 0];
+    if (mechanism.type === 'watt2' || mechanism.type === 'watt1' || mechanism.type === 'stephenson3') {
+      return [mechanism.params.f * 0.5, 0];
+    }
+  }
+  if (linkId === 'actuator' && mechanism.type === 'actuatorFourBar') {
+    return [(mechanism.params.minLength + mechanism.params.maxLength) * 0.25, 0];
   }
   return [0, 0];
 }
@@ -130,11 +145,19 @@ interface GroundMap {
 }
 
 function getGroundMap(mechanism: MechanismConfig): GroundMap {
-  const p = mechanism.params;
-  if (mechanism.type === 'fourbar') {
-    return { O2: p.O2, O4: p.O4 };
+  switch (mechanism.type) {
+    case 'fourbar':
+    case 'watt1':
+    case 'invertedSliderCrank':
+    case 'sixbarSlider':
+      return { O2: mechanism.params.O2, O4: mechanism.params.O4 };
+    case 'sliderCrank':
+      return { O2: mechanism.params.O2 };
+    case 'watt2':
+    case 'stephenson3':
+    case 'actuatorFourBar':
+      return { O2: mechanism.params.O2, O4: mechanism.params.O4, O6: mechanism.params.O6 };
   }
-  return { O2: p.O2, O4: p.O4, O6: mechanism.params.O6 };
 }
 
 type ResolvedAnchor =
@@ -289,8 +312,9 @@ function evalResolvedAnchor(
 }
 
 /**
- * Evaluate quasi-static virtual-work input torque (split into load, spring, gravity, inertia),
- * mechanical advantage, scaled trace-point speed/acceleration, and summary peak/RMS metrics.
+ * Evaluate quasi-static virtual-work input effort (torque in N·m for rotary inputs,
+ * or force in N for linear actuator inputs), split into load, spring, gravity, and inertia parts,
+ * plus mechanical advantage, scaled trace-point speed/acceleration, and summary peak/RMS metrics.
  */
 export function evaluateKineticsSweep(
   mechanism: MechanismConfig,
@@ -300,10 +324,25 @@ export function evaluateKineticsSweep(
   rpm: number,
 ): KineticsSweepResult {
   const n = sweep.sampleCount;
-  const omegaCrank = rpmToRadPerSec(rpm);
+  const isActuator = mechanism.type === 'actuatorFourBar';
+  const inputKind = isActuator ? 'actuator' : 'rotary';
+  // For rotary: omegaCrank is rad/s; for actuator: cycles/min * 2 * stroke = mm/s
+  const actStroke =
+    mechanism.type === 'actuatorFourBar'
+      ? Math.max(1e-6, mechanism.params.maxLength - mechanism.params.minLength)
+      : 1;
+  const omegaCrank = isActuator ? (rpm / 60) * 2 * actStroke : rpmToRadPerSec(rpm);
   const absOmega = Math.abs(omegaCrank);
   const omegaSq = omegaCrank * omegaCrank;
   const crankLen = mechanism.params.a;
+
+  // Virtual-work unit conversion factors:
+  // Rotary (q = rad):   F(N) * dP/dq(mm/rad) * 1e-3 -> N·m; M(N·m) * dphi/dq(rad/rad) * 1 -> N·m
+  // Actuator (q = mm):  F(N) * dP/dq(mm/mm) * 1    -> N;   M(N·m) * dphi/dq(rad/mm) * 1e3 -> N
+  const forceScale = isActuator ? 1 : 1e-3;
+  const torqueScale = isActuator ? 1e3 : 1;
+  const transInertiaScale = isActuator ? 1e-3 : 1e-6;
+  const rotInertiaScale = isActuator ? 1e3 : 1;
 
   const torqueLoad = new Float64Array(n);
   const torqueSpring = new Float64Array(n);
@@ -379,15 +418,31 @@ export function evaluateKineticsSweep(
   }
 
   const getLinkLen = (linkId: MovingLinkId): number => {
-    const p = mechanism.params;
-    if (linkId === 'crank') return p.a;
-    if (linkId === 'coupler1') return p.b;
-    if (linkId === 'rocker1') return p.c;
+    if (linkId === 'crank') return mechanism.params.a;
+    if (linkId === 'coupler1') {
+      if (mechanism.type === 'invertedSliderCrank') return 1;
+      return mechanism.params.b;
+    }
+    if (linkId === 'rocker1') {
+      if (mechanism.type === 'invertedSliderCrank') return mechanism.params.slotLength;
+      if (mechanism.type === 'sliderCrank') return 1;
+      return mechanism.params.c;
+    }
     if (linkId === 'coupler2') {
-      return mechanism.type === 'watt2' ? mechanism.params.e : mechanism.type === 'stephenson3' ? mechanism.params.d2 : 1;
+      if (mechanism.type === 'watt2' || mechanism.type === 'watt1' || mechanism.type === 'sixbarSlider') {
+        return mechanism.params.e;
+      }
+      if (mechanism.type === 'stephenson3') return mechanism.params.d2;
+      return 1;
     }
     if (linkId === 'rocker2') {
-      return mechanism.type !== 'fourbar' ? mechanism.params.f : 1;
+      if (mechanism.type === 'watt2' || mechanism.type === 'watt1' || mechanism.type === 'stephenson3') {
+        return mechanism.params.f;
+      }
+      return 1;
+    }
+    if (linkId === 'actuator' && mechanism.type === 'actuatorFourBar') {
+      return 0.5 * (mechanism.params.minLength + mechanism.params.maxLength);
     }
     return 1;
   };
@@ -512,8 +567,8 @@ export function evaluateKineticsSweep(
     traceSpeedMmS[i] = spd;
     traceAccelMmS2[i] = acc;
 
-    // Mechanical advantage: ratio of crank tip speed to trace-point speed (a / |dP/dtheta|)
-    mechanicalAdvantage[i] = vPerRad > 1e-9 ? crankLen / vPerRad : NaN;
+    // Mechanical advantage: rotary = a / |dP/dtheta|; actuator = 1 / |dP/dl|
+    mechanicalAdvantage[i] = vPerRad > 1e-9 ? (isActuator ? 1 : crankLen) / vPerRad : NaN;
 
     let tLoad = 0;
     let tSpring = 0;
@@ -523,7 +578,7 @@ export function evaluateKineticsSweep(
     // 1. Point forces
     for (let fIdx = 0; fIdx < compiledForces.length; fIdx++) {
       const f = compiledForces[fIdx]!;
-      if (f.windowDeg !== null && !isAngleInWindow(theta, f.windowDeg)) continue;
+      if (!isActuator && f.windowDeg !== null && !isAngleInWindow(theta, f.windowDeg)) continue;
       if (!evalResolvedAnchor(f.anchor, i, posA, velA, accA)) continue;
 
       let fx = 0;
@@ -542,17 +597,16 @@ export function evaluateKineticsSweep(
         }
       }
 
-      // Virtual work: T_in = -(F . dP/dtheta) * 1e-3 (mm -> m)
-      tLoad -= (fx * velA[0] + fy * velA[1]) * 1e-3;
+      tLoad -= (fx * velA[0] + fy * velA[1]) * forceScale;
     }
 
     // 2. Link torques
     for (let tIdx = 0; tIdx < compiledTorques.length; tIdx++) {
       const tq = compiledTorques[tIdx]!;
-      if (tq.windowDeg !== null && !isAngleInWindow(theta, tq.windowDeg)) continue;
+      if (!isActuator && tq.windowDeg !== null && !isAngleInWindow(theta, tq.windowDeg)) continue;
       const om = tq.omega[i]!;
       if (Number.isFinite(om)) {
-        tLoad -= tq.torqueNm * om;
+        tLoad -= tq.torqueNm * om * torqueScale;
       }
     }
 
@@ -570,15 +624,12 @@ export function evaluateKineticsSweep(
       const len = Math.sqrt(dx * dx + dy * dy);
       if (len <= 1e-9) continue;
 
-      // Tension force pulling A & B together: F = k*(L - L0) + preload
       const fMag = sp.k * (len - sp.L0) + sp.preload;
-      // dL/dtheta = ((posB - posA) . (velB - velA)) / L  (mm/rad)
-      const dLdTheta = (dx * (velB[0] - velA[0]) + dy * (velB[1] - velA[1])) / len;
-      // T_spring = +F * dL/dtheta * 1e-3 (N·m)
-      tSpring += fMag * dLdTheta * 1e-3;
+      const dLdQ = (dx * (velB[0] - velA[0]) + dy * (velB[1] - velA[1])) / len;
+      tSpring += fMag * dLdQ * forceScale;
     }
 
-    // 4. Gravity & Inertia (sqrt-free using precomputed u/L, v/L)
+    // 4. Gravity & Inertia
     for (let mIdx = 0; mIdx < compiledInertias.length; mIdx++) {
       const e = compiledInertias[mIdx]!;
       const j1x = e.g1 ? e.g1x : e.j1px![i]!;
@@ -597,7 +648,7 @@ export function evaluateKineticsSweep(
       const gvy = j1vy + om * rx;
 
       if (loads.gravityEnabled && e.massKg > 0) {
-        tGrav -= e.massKg * (gx * gvx + gy * gvy) * 1e-3;
+        tGrav -= e.massKg * (gx * gvx + gy * gvy) * forceScale;
       }
       if (loads.inertiaEnabled && omegaSq > 0) {
         const j1ax = e.g1 ? 0 : e.j1ax![i]!;
@@ -605,8 +656,8 @@ export function evaluateKineticsSweep(
         const omSq = om * om;
         const gax = j1ax - al * ry - omSq * rx;
         const gay = j1ay + al * rx - omSq * ry;
-        const transTerm = e.massKg * (gvx * gax + gvy * gay) * 1e-6;
-        const rotTerm = e.inertiaKgM2 * om * al;
+        const transTerm = e.massKg * (gvx * gax + gvy * gay) * transInertiaScale;
+        const rotTerm = e.inertiaKgM2 * om * al * rotInertiaScale;
         tInert += omegaSq * (transTerm + rotTerm);
       }
     }
@@ -638,6 +689,7 @@ export function evaluateKineticsSweep(
   }
 
   const summary: AnalysisSummary = {
+    inputKind,
     peakTorqueNm: validCount > 0 ? peakTorqueNm : 0,
     peakTorqueTheta,
     rmsTorqueNm: validCount > 0 ? Math.sqrt(torqueSqSum / validCount) : 0,
@@ -650,6 +702,7 @@ export function evaluateKineticsSweep(
   };
 
   return {
+    inputKind,
     sampleCount: n,
     rpm,
     omegaCrank,

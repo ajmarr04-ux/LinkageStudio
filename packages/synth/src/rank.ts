@@ -236,8 +236,10 @@ export function finalizeCandidate(
   const finalFit = createEmptyFitness();
   evaluator.evaluate(mechanismToVector(mech), branchesOfMechanism(mech), finalFit);
 
-  // Store recovered/locked theta0 on the returned mechanism params
-  mech.params.theta0 = finalFit.theta0Rad;
+  // Store recovered/locked theta0 on rotary mechanism params
+  if (mech.type !== 'actuatorFourBar') {
+    mech.params.theta0 = finalFit.theta0Rad;
+  }
 
   const minMuDeg = radToDeg(detailed.minMu);
   const softViolations: string[] = [];

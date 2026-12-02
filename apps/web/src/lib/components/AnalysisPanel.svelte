@@ -173,7 +173,7 @@
     </div>
 
     <div class="row">
-      <label for="analysis-rpm">Crank speed (rpm)</label>
+      <label for="analysis-rpm">{studio.isActuator ? 'Stroke rate (cpm)' : 'Crank speed (rpm)'}</label>
       <input
         id="analysis-rpm"
         type="number"
@@ -230,59 +230,97 @@
         type="button"
         class="kpi-card"
         id="kpi-peak-torque"
-        title="Jump to peak torque crank angle"
+        title={studio.isActuator ? 'Jump to peak force stroke' : 'Jump to peak torque crank angle'}
         onclick={() => {
           studio.playing = false;
-          studio.setThetaRad(summary.peakTorqueTheta);
+          if (studio.isActuator) {
+            studio.setStrokeMm(summary.peakTorqueTheta);
+          } else {
+            studio.setThetaRad(summary.peakTorqueTheta);
+          }
         }}
       >
-        <span class="kpi-label">Peak Torque</span>
+        <span class="kpi-label">{studio.isActuator ? 'Peak Force' : 'Peak Torque'}</span>
         <span class="kpi-val mono">
-          {torqueToDisplay(summary.peakTorqueNm, unit).toFixed(2)} {tUnit}
+          {#if studio.isActuator}
+            {forceToDisplay(summary.peakTorqueNm, unit).toFixed(1)} {fUnit}
+          {:else}
+            {torqueToDisplay(summary.peakTorqueNm, unit).toFixed(2)} {tUnit}
+          {/if}
         </span>
-        <span class="kpi-sub mono">@ {radToDeg(summary.peakTorqueTheta).toFixed(1)}°</span>
+        <span class="kpi-sub mono">
+          {#if studio.isActuator}
+            @ {mmToDisplay(summary.peakTorqueTheta, unit).toFixed(1)} {unit}
+          {:else}
+            @ {radToDeg(summary.peakTorqueTheta).toFixed(1)}°
+          {/if}
+        </span>
       </button>
 
       <div class="kpi-card" id="kpi-rms-torque">
-        <span class="kpi-label">RMS Torque</span>
+        <span class="kpi-label">{studio.isActuator ? 'RMS Force' : 'RMS Torque'}</span>
         <span class="kpi-val mono">
-          {torqueToDisplay(summary.rmsTorqueNm, unit).toFixed(2)} {tUnit}
+          {#if studio.isActuator}
+            {forceToDisplay(summary.rmsTorqueNm, unit).toFixed(1)} {fUnit}
+          {:else}
+            {torqueToDisplay(summary.rmsTorqueNm, unit).toFixed(2)} {tUnit}
+          {/if}
         </span>
-        <span class="kpi-sub mono">{studio.rpm.toFixed(0)} rpm</span>
+        <span class="kpi-sub mono">{studio.rpm.toFixed(0)} {studio.isActuator ? 'cpm' : 'rpm'}</span>
       </div>
 
       <button
         type="button"
         class="kpi-card"
         id="kpi-peak-speed"
-        title="Jump to peak speed crank angle"
+        title={studio.isActuator ? 'Jump to peak speed stroke' : 'Jump to peak speed crank angle'}
         onclick={() => {
           studio.playing = false;
-          studio.setThetaRad(summary.peakSpeedTheta);
+          if (studio.isActuator) {
+            studio.setStrokeMm(summary.peakSpeedTheta);
+          } else {
+            studio.setThetaRad(summary.peakSpeedTheta);
+          }
         }}
       >
         <span class="kpi-label">Peak Speed |v_P|</span>
         <span class="kpi-val mono">
           {mmToDisplay(summary.peakSpeedMmS, unit).toFixed(1)} {vUnit}
         </span>
-        <span class="kpi-sub mono">@ {radToDeg(summary.peakSpeedTheta).toFixed(1)}°</span>
+        <span class="kpi-sub mono">
+          {#if studio.isActuator}
+            @ {mmToDisplay(summary.peakSpeedTheta, unit).toFixed(1)} {unit}
+          {:else}
+            @ {radToDeg(summary.peakSpeedTheta).toFixed(1)}°
+          {/if}
+        </span>
       </button>
 
       <button
         type="button"
         class="kpi-card"
         id="kpi-peak-accel"
-        title="Jump to peak acceleration crank angle"
+        title={studio.isActuator ? 'Jump to peak acceleration stroke' : 'Jump to peak acceleration crank angle'}
         onclick={() => {
           studio.playing = false;
-          studio.setThetaRad(summary.peakAccelTheta);
+          if (studio.isActuator) {
+            studio.setStrokeMm(summary.peakAccelTheta);
+          } else {
+            studio.setThetaRad(summary.peakAccelTheta);
+          }
         }}
       >
         <span class="kpi-label">Peak Accel |a_P|</span>
         <span class="kpi-val mono">
           {mmToDisplay(summary.peakAccelMmS2, unit).toFixed(0)} {aUnit}
         </span>
-        <span class="kpi-sub mono">@ {radToDeg(summary.peakAccelTheta).toFixed(1)}°</span>
+        <span class="kpi-sub mono">
+          {#if studio.isActuator}
+            @ {mmToDisplay(summary.peakAccelTheta, unit).toFixed(1)} {unit}
+          {:else}
+            @ {radToDeg(summary.peakAccelTheta).toFixed(1)}°
+          {/if}
+        </span>
       </button>
     </div>
 

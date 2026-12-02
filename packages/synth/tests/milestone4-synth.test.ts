@@ -86,11 +86,13 @@ describe('Milestone 4 — Full constraints & 6-bar synthesis', () => {
     const feasible = res.candidates.filter((c) => c.feasible);
     expect(feasible.length).toBeGreaterThan(0);
     for (const c of feasible) {
-      expect(Math.hypot(c.params.O2[0], c.params.O2[1])).toBeLessThan(1e-4);
-      expect(c.params.O4[0]).toBeGreaterThanOrEqual(o4Box.minX - 1e-4);
-      expect(c.params.O4[0]).toBeLessThanOrEqual(o4Box.maxX + 1e-4);
-      expect(c.params.O4[1]).toBeGreaterThanOrEqual(o4Box.minY - 1e-4);
-      expect(c.params.O4[1]).toBeLessThanOrEqual(o4Box.maxY + 1e-4);
+      if (c.mechanism.type !== 'fourbar') continue;
+      const p = c.mechanism.params;
+      expect(Math.hypot(p.O2[0], p.O2[1])).toBeLessThan(1e-4);
+      expect(p.O4[0]).toBeGreaterThanOrEqual(o4Box.minX - 1e-4);
+      expect(p.O4[0]).toBeLessThanOrEqual(o4Box.maxX + 1e-4);
+      expect(p.O4[1]).toBeGreaterThanOrEqual(o4Box.minY - 1e-4);
+      expect(p.O4[1]).toBeLessThanOrEqual(o4Box.maxY + 1e-4);
     }
   });
 
@@ -168,15 +170,18 @@ describe('Milestone 4 — Full constraints & 6-bar synthesis', () => {
     expect(angularDiffDeg(radToDeg(res.candidate.theta0Rad), trueTheta0Deg)).toBeLessThan(0.5);
 
     // Also verify solveFourBarPointFast at recovered theta0 matches pin 0
-    const cp = res.candidate.params;
-    const ok = solveFourBarPointFast(
-      cp.O2[0], cp.O2[1], cp.O4[0], cp.O4[1], cp.a, cp.b, cp.c, cp.P[0], cp.P[1],
-      res.candidate.mechanism.type === 'fourbar' ? res.candidate.mechanism.params.branch : 1,
-      res.candidate.theta0Rad,
-      pt,
-    );
-    expect(ok).toBe(true);
-    expect(Math.hypot(pt[0]! - pts[timing[0]!.index]![0], pt[1]! - pts[timing[0]!.index]![1])).toBeLessThanOrEqual(0.5);
+    expect(res.candidate.mechanism.type).toBe('fourbar');
+    if (res.candidate.mechanism.type === 'fourbar') {
+      const cp = res.candidate.mechanism.params;
+      const ok = solveFourBarPointFast(
+        cp.O2[0], cp.O2[1], cp.O4[0], cp.O4[1], cp.a, cp.b, cp.c, cp.P[0], cp.P[1],
+        cp.branch,
+        res.candidate.theta0Rad,
+        pt,
+      );
+      expect(ok).toBe(true);
+      expect(Math.hypot(pt[0]! - pts[timing[0]!.index]![0], pt[1]! - pts[timing[0]!.index]![1])).toBeLessThanOrEqual(0.5);
+    }
     void trueTheta0Rad;
   });
 

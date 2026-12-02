@@ -185,6 +185,128 @@ export const MECHANISM_PRESETS: MechanismPreset[] = [
       },
     },
   },
+  {
+    id: 'watt1-general',
+    name: 'Watt I — 6-Bar',
+    description:
+      'Watt I 6-bar with binary ground O₂O₄ and two adjacent ternary links (ABC and O₄BE) solved in closed form.',
+    mechanism: {
+      type: 'watt1',
+      params: {
+        O2: [0, 0],
+        O4: [80, 0],
+        a: 25,
+        b: 70,
+        c: 60,
+        C: [35, 25],
+        E: [35, -25],
+        e: 75,
+        f: 70,
+        P: [38, 24],
+        branches: [1, 1],
+        theta0: 0,
+      },
+    },
+  },
+  {
+    id: 'slider-crank-centered',
+    name: 'Slider-Crank (Centred)',
+    description:
+      'Inline reciprocating slider-crank with symmetric 1:1 stroke (2a) and low pressure angle.',
+    mechanism: {
+      type: 'sliderCrank',
+      params: {
+        O2: [0, 0],
+        a: 30,
+        b: 90,
+        guideOrigin: [0, 0],
+        guideAngleRad: 0,
+        P: [45, 22],
+        branch: 1,
+        theta0: 0,
+      },
+    },
+  },
+  {
+    id: 'slider-crank-offset',
+    name: 'Slider-Crank (Offset)',
+    description:
+      'Offset slider-crank producing an asymmetric quick-return stroke along a horizontal guide.',
+    mechanism: {
+      type: 'sliderCrank',
+      params: {
+        O2: [0, 0],
+        a: 30,
+        b: 95,
+        guideOrigin: [0, 20],
+        guideAngleRad: 0,
+        P: [95, 0],
+        branch: 1,
+        theta0: 0,
+      },
+    },
+  },
+  {
+    id: 'whitworth-quick-return',
+    name: 'Inverted Slider-Crank (Whitworth)',
+    description:
+      'Whitworth quick-return mechanism (RPR dyad) where crank pin A slides along a rotating slotted link.',
+    mechanism: {
+      type: 'invertedSliderCrank',
+      params: {
+        O2: [0, 0],
+        O4: [0, -35],
+        a: 60,
+        slotLength: 110,
+        P: [110, 0],
+        theta0: 0,
+      },
+    },
+  },
+  {
+    id: 'sixbar-slider-press',
+    name: '6-Bar Slider Press / Feeder',
+    description:
+      'Crank-rocker driving a vertical reciprocating press slider through a secondary RRP dyad.',
+    mechanism: {
+      type: 'sixbarSlider',
+      params: {
+        O2: [0, 0],
+        O4: [80, 0],
+        a: 25,
+        b: 70,
+        c: 60,
+        E: [45, -25],
+        e: 85,
+        guideOrigin: [130, 0],
+        guideAngleRad: Math.PI / 2,
+        P: [85, 0],
+        branches: [1, 1],
+        theta0: 0,
+      },
+    },
+  },
+  {
+    id: 'actuator-fourbar-lift',
+    name: 'Cylinder-Driven 4-Bar Lift',
+    description:
+      'Linear actuator cylinder (ℓ ∈ [50, 105] mm) replacing the rotary crank to drive a 4-bar lift linkage.',
+    mechanism: {
+      type: 'actuatorFourBar',
+      params: {
+        O2: [0, 0],
+        O4: [65, 0],
+        O6: [145, 0],
+        a: 55,
+        b: 85,
+        c: 65,
+        P: [42, 30],
+        minLength: 50,
+        maxLength: 105,
+        branches: [1, 1],
+      },
+    },
+  },
 ];
 
 export function getPresetById(id: string): FourBarPreset | undefined {

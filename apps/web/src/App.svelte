@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { TWO_PI } from '@linkage-studio/core';
   import { studio } from './lib/state/studio.svelte.js';
   import { inverse } from './lib/state/inverse.svelte.js';
   import { parseSessionFromHash } from './lib/io/shareLink.js';
@@ -66,8 +65,7 @@
     function tick(now: number) {
       const dt = Math.min(0.05, (now - lastTime) / 1000);
       lastTime = now;
-      const radPerSec = (studio.rpm / 60) * TWO_PI;
-      studio.setThetaRad(studio.theta + radPerSec * dt);
+      studio.advancePlayback(dt);
       rafId = requestAnimationFrame(tick);
     }
 

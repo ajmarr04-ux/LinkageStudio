@@ -1,8 +1,18 @@
 export type Vec2 = [number, number];
 export type Branch = 1 | -1;
 export type Unit = 'mm' | 'in';
-export type MechanismType = 'fourbar' | 'watt2' | 'stephenson3';
-export type MechanismJointId = 'O2' | 'O4' | 'O6' | 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'P';
+export type MechanismType =
+  | 'fourbar'
+  | 'watt1'
+  | 'watt2'
+  | 'stephenson3'
+  | 'sliderCrank'
+  | 'invertedSliderCrank'
+  | 'sixbarSlider'
+  | 'actuatorFourBar';
+export type MechanismJointId = 'O2' | 'O4' | 'O6' | 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'S' | 'P';
+export type InputKind = 'rotary' | 'actuator';
+export type SolveClass = 'closed-form' | 'iterative';
 
 export interface FourBarParams {
   O2: Vec2;
@@ -17,6 +27,31 @@ export interface FourBarParams {
   P: Vec2;
   /** Assembly mode branch (+1 or -1) for dyad (A, O4) -> B */
   branch: Branch;
+  /** Crank phase offset theta0 in radians */
+  theta0: number;
+}
+
+export interface Watt1Params {
+  O2: Vec2;
+  O4: Vec2;
+  /** Loop 1 crank length |O2A| in mm */
+  a: number;
+  /** Loop 1 coupler length |AB| in mm */
+  b: number;
+  /** Loop 1 rocker length |O4B| in mm */
+  c: number;
+  /** Ternary coupler pivot C in local frame A->B (u along A->B, v perp CCW) in mm */
+  C: Vec2;
+  /** Ternary rocker pivot E in local frame O4->B (u along O4->B, v perp CCW) in mm */
+  E: Vec2;
+  /** Loop 2 link length |CF| in mm */
+  e: number;
+  /** Loop 2 link length |EF| in mm */
+  f: number;
+  /** Trace point P in second coupler local frame C->F (u along C->F, v perp CCW) in mm */
+  P: Vec2;
+  /** Assembly mode branches [dyad1 (B), dyad2 (F)] */
+  branches: [Branch, Branch];
   /** Crank phase offset theta0 in radians */
   theta0: number;
 }
@@ -69,10 +104,187 @@ export interface Stephenson3Params {
   theta0: number;
 }
 
+export interface SliderCrankParams {
+  O2: Vec2;
+  /** Crank length |O2A| in mm */
+  a: number;
+  /** Connecting rod length |AB| in mm */
+  b: number;
+  /** Point Q on the slider guide line in mm */
+  guideOrigin: Vec2;
+  /** Slider guide direction angle in radians */
+  guideAngleRad: number;
+  /** Trace point P in coupler local frame A->B (u along A->B, v perp CCW) in mm */
+  P: Vec2;
+  /** Assembly mode branch (+1 or -1) for RRP dyad */
+  branch: Branch;
+  /** Crank phase offset theta0 in radians */
+  theta0: number;
+}
+
+export interface InvertedSliderCrankParams {
+  O2: Vec2;
+  O4: Vec2;
+  /** Crank length |O2A| in mm */
+  a: number;
+  /** Slotted rocker length |O4B| in mm */
+  slotLength: number;
+  /** Trace point P in slotted rocker local frame O4->B in mm */
+  P: Vec2;
+  /** Crank phase offset theta0 in radians */
+  theta0: number;
+}
+
+export interface SixBarSliderParams {
+  O2: Vec2;
+  O4: Vec2;
+  /** Loop 1 crank length |O2A| in mm */
+  a: number;
+  /** Loop 1 coupler length |AB| in mm */
+  b: number;
+  /** Loop 1 rocker length |O4B| in mm */
+  c: number;
+  /** Ternary rocker pivot E in local frame O4->B in mm */
+  E: Vec2;
+  /** Connecting rod length |EF| to slider in mm */
+  e: number;
+  /** Point Q on the slider guide line in mm */
+  guideOrigin: Vec2;
+  /** Slider guide direction angle in radians */
+  guideAngleRad: number;
+  /** Trace point P in connecting rod local frame E->F in mm */
+  P: Vec2;
+  /** Assembly mode branches [dyad1 (B), RRP dyad2 (F)] */
+  branches: [Branch, Branch];
+  /** Crank phase offset theta0 in radians */
+  theta0: number;
+}
+
+export interface ActuatorFourBarParams {
+  /** Actuator cylinder base pivot O2 */
+  O2: Vec2;
+  /** Driven arm pivot O4 */
+  O4: Vec2;
+  /** Output rocker pivot O6 */
+  O6: Vec2;
+  /** Driven arm length |O4A| in mm */
+  a: number;
+  /** Coupler length |AB| in mm */
+  b: number;
+  /** Output rocker length |O6B| in mm */
+  c: number;
+  /** Trace point P in coupler local frame A->B in mm */
+  P: Vec2;
+  /** Retracted actuator length l_min in mm */
+  minLength: number;
+  /** Extended actuator length l_max in mm */
+  maxLength: number;
+  /** Assembly mode branches [actuator dyad (A), loop2 dyad (B)] */
+  branches: [Branch, Branch];
+}
+
 export type MechanismConfig =
   | { type: 'fourbar'; params: FourBarParams }
+  | { type: 'watt1'; params: Watt1Params }
   | { type: 'watt2'; params: Watt2Params }
-  | { type: 'stephenson3'; params: Stephenson3Params };
+  | { type: 'stephenson3'; params: Stephenson3Params }
+  | { type: 'sliderCrank'; params: SliderCrankParams }
+  | { type: 'invertedSliderCrank'; params: InvertedSliderCrankParams }
+  | { type: 'sixbarSlider'; params: SixBarSliderParams }
+  | { type: 'actuatorFourBar'; params: ActuatorFourBarParams };
+
+export type LinkGroup =
+  | 'ground'
+  | 'crank'
+  | 'coupler1'
+  | 'rocker1'
+  | 'coupler2'
+  | 'rocker2'
+  | 'slider'
+  | 'actuator';
+
+export interface GraphSliderAxis {
+  /** Point Q on the slider axis (global if ground-fixed, or local (u, v) on carrier link) */
+  origin: Vec2;
+  /** Axis angle in radians (global if ground-fixed, or local angle relative to carrier link) */
+  angleRad: number;
+  /** Optional carrier link joint pair [j1, j2] if the guide line moves with a link (PRR/RPR) */
+  carrierJoints?: [string, string];
+}
+
+export interface GraphJoint {
+  id: string;
+  kind: 'R' | 'P';
+  ground?: boolean;
+  pos?: Vec2;
+  sliderAxis?: GraphSliderAxis;
+}
+
+export interface GraphRigidPoint {
+  id: string;
+  refJ1: string;
+  refJ2: string;
+  u: number;
+  v: number;
+}
+
+export interface GraphLink {
+  id: string;
+  label: string;
+  group: LinkGroup;
+  /** Ordered joint IDs belonging to this rigid link */
+  jointIds: string[];
+  /** Distances between pairs of joints on this link: [j1, j2, lengthMm] */
+  lengths?: Array<[string, string, number]>;
+  /** Rigidly attached points (e.g. coupler point P, ternary pivots C/E) */
+  rigidPoints?: GraphRigidPoint[];
+  /** Optional RPR slotted link length from pivot j1 through sliding pin j2 */
+  rprSlot?: { pivot: string; pin: string; out: string; length: number };
+  /** Optional v2.3 physical geometry fields */
+  layer?: number;
+  widthMm?: number;
+  thicknessMm?: number;
+  massKg?: number;
+}
+
+export type MechanismInput =
+  | {
+      kind: 'rotary';
+      pivot: string;
+      out: string;
+      length: number;
+      theta0: number;
+    }
+  | {
+      kind: 'actuator';
+      /** Cylinder base ground pivot (e.g. O2) */
+      basePivot: string;
+      /** Driven arm ground pivot (e.g. O4) */
+      armPivot: string;
+      /** Driven joint (e.g. A) */
+      out: string;
+      /** Driven arm length |armPivot -> out| in mm */
+      armLength: number;
+      minLength: number;
+      maxLength: number;
+      branch: Branch;
+    };
+
+export interface MechanismGraph {
+  joints: GraphJoint[];
+  links: GraphLink[];
+  input: MechanismInput;
+  branches: Branch[];
+  traceJoint: string;
+}
+
+export interface MobilityValidation {
+  valid: boolean;
+  dof: number;
+  linkCount: number;
+  jointCount: number;
+  reason?: string;
+}
 
 export type SolveStep =
   | {
@@ -82,11 +294,58 @@ export type SolveStep =
       length: number;
     }
   | {
+      kind: 'actuator';
+      basePivot: string;
+      armPivot: string;
+      armLength: number;
+      minLength: number;
+      maxLength: number;
+      branch: Branch;
+      out: string;
+    }
+  | {
       kind: 'dyad';
       j1: string;
       j2: string;
       L1: number;
       L2: number;
+      branch: Branch;
+      out: string;
+    }
+  | {
+      kind: 'rrp';
+      /** Known revolute joint connected by link L1 to the slider */
+      j1: string;
+      L1: number;
+      /** Point Q on the ground-fixed slider guide line */
+      guideOrigin: Vec2;
+      /** Unit direction vector of the slider guide line */
+      guideDir: Vec2;
+      branch: Branch;
+      out: string;
+    }
+  | {
+      kind: 'rpr';
+      /** Pivoting link anchor (e.g. O4) */
+      j1: string;
+      /** Sliding pin position (e.g. A) through which the slotted link passes */
+      j2: string;
+      /** Distance along j1->j2 to the output point */
+      offset: number;
+      out: string;
+    }
+  | {
+      kind: 'prr';
+      /** Known fixed/moving pin P1 at distance L1 from the slider joint */
+      j1: string;
+      L1: number;
+      /** Carrier link joints defining the moving guide line frame */
+      guideJ1: string;
+      guideJ2: string;
+      /** Guide origin in carrier local frame (u, v) */
+      localOrigin: Vec2;
+      /** Guide direction angle in carrier local frame (radians) */
+      localAngleRad: number;
       branch: Branch;
       out: string;
     }
@@ -101,23 +360,32 @@ export type SolveStep =
 
 export interface SolvePlan {
   mechanismType: MechanismType;
+  solveClass: SolveClass;
+  inputKind: InputKind;
   groundJoints: Record<string, Vec2>;
   steps: SolveStep[];
   traceJoint: string;
+  /** Actuator bounds when inputKind === 'actuator' */
+  actuatorBounds?: [number, number];
+  /** Unresolved joints if solveClass === 'iterative' (reserved for v2.4 Newton triads) */
+  unresolvedJoints?: string[];
 }
 
 export interface MechanismTopology {
   type: MechanismType;
+  inputKind: InputKind;
   groundJoints: MechanismJointId[];
   movingJoints: MechanismJointId[];
   allJoints: MechanismJointId[];
+  /** Prismatic slider joint IDs (if any) */
+  sliderJoints?: MechanismJointId[];
   /** Primary bar links [j1, j2, linkId, label, group] */
   links: Array<{
     id: string;
     label: string;
     j1: MechanismJointId;
     j2: MechanismJointId;
-    group: 'ground' | 'crank' | 'coupler1' | 'rocker1' | 'coupler2' | 'rocker2';
+    group: LinkGroup;
   }>;
   /** Rigid ternary/coupler triangles [j1, j2, j3, group] */
   triangles: Array<{
@@ -146,7 +414,9 @@ export interface FourBarPose {
 
 export interface MechanismPose {
   type: MechanismType;
+  /** Input coordinate: crank angle in radians (rotary) or actuator length in mm (actuator) */
   theta: number;
+  inputKind?: InputKind;
   assembled: boolean;
   /** -1 if fully assembled, 0 if dyad 1 failed, 1 if dyad 2 failed */
   failedDyad: -1 | 0 | 1;
@@ -155,6 +425,10 @@ export interface MechanismPose {
   mu: number[];
   /** Dyad altitude h per dyad in mm */
   h: number[];
+  /** Pressure angle per prismatic slider step in radians (if any) */
+  pressureAngles?: number[];
+  /** Slide position s along guide axis per prismatic slider step in mm (if any) */
+  sliderPositions?: number[];
   branches: Branch[];
 }
 
@@ -191,8 +465,10 @@ export interface SweepResult {
 
 export interface MechanismSweepResult {
   type: MechanismType;
+  inputKind?: InputKind;
   sampleCount: number;
   mode: SweepMode;
+  /** Input coordinates: crank angles in radians (rotary) or actuator lengths in mm (actuator) */
   thetas: Float64Array;
   px: Float64Array;
   py: Float64Array;
@@ -200,6 +476,10 @@ export interface MechanismSweepResult {
   jointTracks: Record<string, { x: Float64Array; y: Float64Array }>;
   /** Per-dyad transmission angles in radians */
   mu: Float64Array[];
+  /** Per-slider pressure angles in radians (for prismatic joints) */
+  pressureAngles?: Float64Array[];
+  /** Per-slider slide positions along guide axis in mm */
+  sliderPositions?: Float64Array[];
   /** 1 if fully assembled, 0 if unassembled */
   assembled: Uint8Array;
   /** 0 if assembled, 1 if dyad 1 failed, 2 if dyad 2 failed */
@@ -231,7 +511,7 @@ export interface GrashofInfo {
 }
 
 export interface DeadPoint {
-  /** Crank angle in radians in [0, 2*pi) */
+  /** Crank angle in radians in [0, 2*pi) or actuator length in mm */
   theta: number;
   /** 'extended' when d = L1 + L2, 'folded' when d = |L1 - L2| */
   kind: 'extended' | 'folded';
@@ -295,8 +575,39 @@ export interface DyadTransmissionDiagnostics {
   warning: boolean;
 }
 
+export interface SliderJointDiagnostics {
+  jointId: string;
+  /** Total slider travel s_max - s_min in mm */
+  strokeMm: number;
+  /** Endpoint coordinates at min and max slide positions */
+  minPos: Vec2;
+  maxPos: Vec2;
+  /** Input coordinates (crank angle rad) at min and max stroke endpoints */
+  minInput: number;
+  maxInput: number;
+  /** Quick-return time ratio Q = theta_advance / theta_return >= 1 (null if not full-rotation rotary) */
+  timeRatio: number | null;
+  /** Maximum pressure angle in radians */
+  maxPressureAngleRad: number;
+  /** Input coordinate where max pressure angle occurs */
+  maxPressureAngleInput: number;
+  /** Configurable warning threshold in radians (default 30 deg) */
+  thresholdRad: number;
+  /** True when maxPressureAngleRad > thresholdRad */
+  warning: boolean;
+}
+
+export interface ActuatorDiagnostics {
+  minLengthMm: number;
+  maxLengthMm: number;
+  strokeMm: number;
+  assembledFraction: number;
+}
+
 export interface MechanismDiagnostics {
   type: MechanismType;
+  inputKind?: InputKind;
+  solveClass?: SolveClass;
   grashofLoops: Array<{ label: string; info: GrashofInfo }>;
   grashof: GrashofInfo;
   fullRotation: boolean;
@@ -309,6 +620,8 @@ export interface MechanismDiagnostics {
     thresholdRad: number;
     warning: boolean;
   };
+  sliderDiagnostics?: SliderJointDiagnostics[];
+  actuatorDiagnostics?: ActuatorDiagnostics;
   deadPoints: MechanismDeadPoint[];
   unassembledRanges: MechanismUnassembledRange[];
   curveStats: {
@@ -335,7 +648,7 @@ export interface MechanismPreset {
   mechanism: MechanismConfig;
 }
 
-export type SessionMechanism =
+export type SessionMechanismV1 =
   | {
       type: 'fourbar';
       params: {
@@ -384,6 +697,59 @@ export type SessionMechanism =
       theta0: number;
     };
 
+export type SessionMechanism =
+  | SessionMechanismV1
+  | {
+      type: 'watt1';
+      params: Omit<Watt1Params, 'branches' | 'theta0'>;
+      branches: [Branch, Branch];
+      theta0: number;
+      graph?: MechanismGraph;
+    }
+  | {
+      type: 'sliderCrank';
+      params: Omit<SliderCrankParams, 'branch' | 'theta0'>;
+      branches: [Branch];
+      theta0: number;
+      graph?: MechanismGraph;
+    }
+  | {
+      type: 'invertedSliderCrank';
+      params: Omit<InvertedSliderCrankParams, 'theta0'>;
+      branches: [];
+      theta0: number;
+      graph?: MechanismGraph;
+    }
+  | {
+      type: 'sixbarSlider';
+      params: Omit<SixBarSliderParams, 'branches' | 'theta0'>;
+      branches: [Branch, Branch];
+      theta0: number;
+      graph?: MechanismGraph;
+    }
+  | {
+      type: 'actuatorFourBar';
+      params: Omit<ActuatorFourBarParams, 'branches'>;
+      branches: [Branch, Branch];
+      theta0: number;
+      graph?: MechanismGraph;
+    };
+
+export interface SessionMechanismV2 {
+  type: MechanismType;
+  params: Record<string, unknown>;
+  branches: Branch[];
+  theta0: number;
+  graph: MechanismGraph;
+}
+
+export interface SessionPhysical {
+  enabled?: boolean;
+  pinDiameterMm: number;
+  bossDiameterMm: number;
+  minClearanceMm: number;
+}
+
 export type CrankDirection = 'either' | 'ccw' | 'cw';
 export type GroundPivotId = 'O2' | 'O4' | 'O6';
 
@@ -403,6 +769,8 @@ export interface SessionConstraints {
   maxLengthRatio?: number;
   minTransmissionAngleDeg?: number;
   minTransmissionAngleHard?: boolean;
+  maxPressureAngleDeg?: number;
+  actuatorBoundsMm?: [number, number] | null;
   boundingBox?: [Vec2, Vec2] | null;
   timingHard?: boolean;
   timingToleranceMm?: number;
@@ -416,7 +784,14 @@ export interface SessionConstraints {
   maxPeakAccelMmS2?: number | null;
 }
 
-export type MovingLinkId = 'crank' | 'coupler1' | 'rocker1' | 'coupler2' | 'rocker2';
+export type MovingLinkId =
+  | 'crank'
+  | 'coupler1'
+  | 'rocker1'
+  | 'coupler2'
+  | 'rocker2'
+  | 'slider'
+  | 'actuator';
 
 export type LoadAnchor =
   | { kind: 'joint'; jointId: MechanismJointId }
@@ -502,21 +877,22 @@ export interface SessionAnalysis {
 }
 
 export interface JointDerivative {
-  /** First derivative dP/dtheta in mm/rad */
+  /** First derivative dP/dq (mm/rad for rotary, mm/mm for actuator) */
   vel: Vec2;
-  /** Second derivative d²P/dtheta² in mm/rad² */
+  /** Second derivative d²P/dq² (mm/rad² for rotary, mm/mm² for actuator) */
   acc: Vec2;
 }
 
 export interface LinkDerivative {
-  /** Angular velocity per unit crank angle dphi/dtheta (dimensionless) */
+  /** Angular velocity per unit input dphi/dq (rad/rad or rad/mm) */
   omega: number;
-  /** Angular acceleration per unit crank angle d²phi/dtheta² (1/rad) */
+  /** Angular acceleration per unit input d²phi/dq² (1/rad or rad/mm²) */
   alpha: number;
 }
 
 export interface PoseDerivatives {
   theta: number;
+  inputKind?: InputKind;
   assembled: boolean;
   /** True if any dyad is at a limit/toggle singularity (h ≈ 0) */
   singular: boolean;
@@ -525,25 +901,26 @@ export interface PoseDerivatives {
 }
 
 export interface JointKinematicTrack {
-  /** dX/dtheta in mm/rad */
+  /** dX/dq */
   vx: Float64Array;
-  /** dY/dtheta in mm/rad */
+  /** dY/dq */
   vy: Float64Array;
-  /** d²X/dtheta² in mm/rad² */
+  /** d²X/dq² */
   ax: Float64Array;
-  /** d²Y/dtheta² in mm/rad² */
+  /** d²Y/dq² */
   ay: Float64Array;
 }
 
 export interface LinkKinematicTrack {
-  /** dphi/dtheta (rad/rad) */
+  /** dphi/dq */
   omega: Float64Array;
-  /** d²phi/dtheta² (1/rad) */
+  /** d²phi/dq² */
   alpha: Float64Array;
 }
 
 export interface KinematicsSweepResult {
   type: MechanismType;
+  inputKind?: InputKind;
   sampleCount: number;
   thetas: Float64Array;
   assembled: Uint8Array;
@@ -551,15 +928,18 @@ export interface KinematicsSweepResult {
   singular: Uint8Array;
   jointTracks: Record<string, JointKinematicTrack>;
   linkTracks: Partial<Record<MovingLinkId, LinkKinematicTrack>>;
-  /** Trace point |dP/dtheta| in mm/rad */
+  /** Trace point |dP/dq| (mm/rad for rotary, mm/mm for actuator) */
   traceSpeedPerRad: Float64Array;
-  /** Trace point |d²P/dtheta²| in mm/rad² */
+  /** Trace point |d²P/dq²| (mm/rad² for rotary, mm/mm² for actuator) */
   traceAccelPerRad2: Float64Array;
 }
 
 export interface AnalysisSummary {
+  inputKind?: InputKind;
+  /** Peak input effort magnitude: N·m for rotary, N for actuator */
   peakTorqueNm: number;
   peakTorqueTheta: number;
+  /** RMS input effort: N·m for rotary, N for actuator */
   rmsTorqueNm: number;
   peakSpeedMmS: number;
   peakSpeedTheta: number;
@@ -570,16 +950,18 @@ export interface AnalysisSummary {
 }
 
 export interface KineticsSweepResult {
+  inputKind?: InputKind;
   sampleCount: number;
   rpm: number;
+  /** Input rate dq/dt: rad/s for rotary, mm/s for actuator */
   omegaCrank: number;
-  /** Input torque components in N·m (positive = motor supplies in +theta direction) */
+  /** Input effort components: N·m for rotary, N for actuator */
   torqueLoad: Float64Array;
   torqueSpring: Float64Array;
   torqueGravity: Float64Array;
   torqueInertia: Float64Array;
   torqueTotal: Float64Array;
-  /** Kinematic mechanical advantage a / |dP/dtheta| */
+  /** Kinematic mechanical advantage */
   mechanicalAdvantage: Float64Array;
   /** Scaled trace-point speed in mm/s */
   traceSpeedMmS: Float64Array;
@@ -602,14 +984,29 @@ export interface SessionTarget {
   };
 }
 
-export interface SessionDocument {
+export interface SessionDocumentV1 {
   schema: 'linkage-studio/1';
   units: Unit;
-  mechanism: SessionMechanism;
+  mechanism: SessionMechanismV1;
   target?: SessionTarget;
   constraints?: SessionConstraints;
   loads?: SessionLoads;
   analysis?: SessionAnalysis;
+  view?: {
+    center: Vec2;
+    zoom: number;
+  };
+}
+
+export interface SessionDocument {
+  schema: 'linkage-studio/2';
+  units: Unit;
+  mechanism: SessionMechanism & { graph?: MechanismGraph };
+  target?: SessionTarget;
+  constraints?: SessionConstraints;
+  loads?: SessionLoads;
+  analysis?: SessionAnalysis;
+  physical?: SessionPhysical;
   view?: {
     center: Vec2;
     zoom: number;

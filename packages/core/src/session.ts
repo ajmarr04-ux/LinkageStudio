@@ -1,3 +1,4 @@
+import { mechanismToGraph } from './compiler.js';
 import type {
   AnalysisSeriesId,
   Branch,
@@ -11,7 +12,10 @@ import type {
   SessionAnalysis,
   SessionConstraints,
   SessionDocument,
+  SessionDocumentV1,
   SessionLoads,
+  SessionMechanism,
+  SessionPhysical,
   SessionTarget,
   SpringLoad,
   Unit,
@@ -19,8 +23,16 @@ import type {
 } from './types.js';
 import { G_STANDARD } from './units.js';
 
-const VALID_JOINT_IDS = new Set<string>(['O2', 'O4', 'O6', 'A', 'B', 'C', 'D', 'E', 'F', 'P']);
-const VALID_MOVING_LINKS = new Set<string>(['crank', 'coupler1', 'rocker1', 'coupler2', 'rocker2']);
+const VALID_JOINT_IDS = new Set<string>(['O2', 'O4', 'O6', 'A', 'B', 'C', 'D', 'E', 'F', 'S', 'P']);
+const VALID_MOVING_LINKS = new Set<string>([
+  'crank',
+  'coupler1',
+  'rocker1',
+  'coupler2',
+  'rocker2',
+  'slider',
+  'actuator',
+]);
 const VALID_SERIES_IDS = new Set<string>([
   'traceSpeed',
   'traceAccel',
@@ -48,6 +60,13 @@ function parseVec2(v: unknown, label: string): Vec2 {
 function parsePositive(v: unknown, label: string): number {
   if (!isFiniteNum(v) || v <= 0) {
     throw new Error(`Invalid positive length for ${label}`);
+  }
+  return v;
+}
+
+function parseFinite(v: unknown, label: string): number {
+  if (!isFiniteNum(v)) {
+    throw new Error(`Invalid number for ${label}`);
   }
   return v;
 }
@@ -116,7 +135,130 @@ function hasAnyLoads(loads: SessionLoads): boolean {
 }
 
 /**
- * Serialize a MechanismConfig and workspace settings into the versioned SessionDocument format.
+ * Pure migration function converting any v1 (`linkage-studio/1`) SessionDocument
+ * into a v2 (`linkage-studio/2`) SessionDocument with its compiled MechanismGraph.
+ */
+export function migrateSessionV1ToV2(v1: SessionDocumentV1): SessionDocument {
+  const m = v1.mechanism;
+  let config: MechanismConfig;
+  let mechV2: SessionMechanism & { graph?: ReturnType<typeof mechanismToGraph> };
+
+  if (m.type === 'fourbar') {
+    config = {
+      type: 'fourbar',
+      params: {
+        O2: [m.params.O2[0], m.params.O2[1]],
+        O4: [m.params.O4[0], m.params.O4[1]],
+        a: m.params.a,
+        b: m.params.b,
+        c: m.params.c,
+        P: [m.params.P[0], m.params.P[1]],
+        branch: m.branches[0],
+        theta0: m.theta0,
+      },
+    };
+    mechV2 = {
+      type: 'fourbar',
+      params: {
+        O2: [m.params.O2[0], m.params.O2[1]],
+        O4: [m.params.O4[0], m.params.O4[1]],
+        a: m.params.a,
+        b: m.params.b,
+        c: m.params.c,
+        P: [m.params.P[0], m.params.P[1]],
+      },
+      branches: [m.branches[0]],
+      theta0: m.theta0,
+      graph: mechanismToGraph(config),
+    };
+  } else if (m.type === 'watt2') {
+    config = {
+      type: 'watt2',
+      params: {
+        O2: [m.params.O2[0], m.params.O2[1]],
+        O4: [m.params.O4[0], m.params.O4[1]],
+        O6: [m.params.O6[0], m.params.O6[1]],
+        a: m.params.a,
+        b: m.params.b,
+        c: m.params.c,
+        E: [m.params.E[0], m.params.E[1]],
+        e: m.params.e,
+        f: m.params.f,
+        P: [m.params.P[0], m.params.P[1]],
+        branches: [m.branches[0], m.branches[1]],
+        theta0: m.theta0,
+      },
+    };
+    mechV2 = {
+      type: 'watt2',
+      params: {
+        O2: [m.params.O2[0], m.params.O2[1]],
+        O4: [m.params.O4[0], m.params.O4[1]],
+        O6: [m.params.O6[0], m.params.O6[1]],
+        a: m.params.a,
+        b: m.params.b,
+        c: m.params.c,
+        E: [m.params.E[0], m.params.E[1]],
+        e: m.params.e,
+        f: m.params.f,
+        P: [m.params.P[0], m.params.P[1]],
+      },
+      branches: [m.branches[0], m.branches[1]],
+      theta0: m.theta0,
+      graph: mechanismToGraph(config),
+    };
+  } else {
+    config = {
+      type: 'stephenson3',
+      params: {
+        O2: [m.params.O2[0], m.params.O2[1]],
+        O4: [m.params.O4[0], m.params.O4[1]],
+        O6: [m.params.O6[0], m.params.O6[1]],
+        a: m.params.a,
+        b: m.params.b,
+        c: m.params.c,
+        C: [m.params.C[0], m.params.C[1]],
+        d2: m.params.d2,
+        f: m.params.f,
+        P: [m.params.P[0], m.params.P[1]],
+        branches: [m.branches[0], m.branches[1]],
+        theta0: m.theta0,
+      },
+    };
+    mechV2 = {
+      type: 'stephenson3',
+      params: {
+        O2: [m.params.O2[0], m.params.O2[1]],
+        O4: [m.params.O4[0], m.params.O4[1]],
+        O6: [m.params.O6[0], m.params.O6[1]],
+        a: m.params.a,
+        b: m.params.b,
+        c: m.params.c,
+        C: [m.params.C[0], m.params.C[1]],
+        d2: m.params.d2,
+        f: m.params.f,
+        P: [m.params.P[0], m.params.P[1]],
+      },
+      branches: [m.branches[0], m.branches[1]],
+      theta0: m.theta0,
+      graph: mechanismToGraph(config),
+    };
+  }
+
+  return {
+    schema: 'linkage-studio/2',
+    units: v1.units,
+    mechanism: mechV2,
+    ...(v1.target ? { target: v1.target } : {}),
+    ...(v1.constraints ? { constraints: v1.constraints } : {}),
+    ...(v1.loads ? { loads: v1.loads } : {}),
+    ...(v1.analysis ? { analysis: v1.analysis } : {}),
+    ...(v1.view ? { view: v1.view } : {}),
+  };
+}
+
+/**
+ * Serialize a MechanismConfig and workspace settings into the versioned SessionDocument (schema v2) format.
  */
 export function serializeSession(
   mechanism: MechanismConfig,
@@ -126,9 +268,10 @@ export function serializeSession(
   constraints?: SessionConstraints,
   loads?: SessionLoads,
   analysis?: SessionAnalysis,
+  physical?: SessionPhysical,
 ): SessionDocument {
   const extras: Partial<
-    Pick<SessionDocument, 'view' | 'target' | 'constraints' | 'loads' | 'analysis'>
+    Pick<SessionDocument, 'view' | 'target' | 'constraints' | 'loads' | 'analysis' | 'physical'>
   > = {};
   if (view) {
     extras.view = { center: [view.center[0], view.center[1]], zoom: view.zoom };
@@ -137,7 +280,9 @@ export function serializeSession(
     extras.target = {
       closed: target.closed,
       ...(target.source ? { source: target.source } : {}),
-      ...(target.controlPoints ? { controlPoints: target.controlPoints.map((p) => [p[0], p[1]] as Vec2) } : {}),
+      ...(target.controlPoints
+        ? { controlPoints: target.controlPoints.map((p) => [p[0], p[1]] as Vec2) }
+        : {}),
       points: target.points.map((p) => [p[0], p[1]] as Vec2),
       ...(target.timing && target.timing.length > 0 ? { timing: target.timing } : {}),
       ...(target.precision && target.precision.length > 0 ? { precision: target.precision } : {}),
@@ -175,13 +320,16 @@ export function serializeSession(
       ...(analysis.selectedSeries ? { selectedSeries: [...analysis.selectedSeries] } : {}),
     };
   }
+  if (physical) {
+    extras.physical = { ...physical };
+  }
 
-  if (mechanism.type === 'fourbar') {
-    const p = mechanism.params;
-    return {
-      schema: 'linkage-studio/1',
-      units,
-      mechanism: {
+  let sessionMech: SessionMechanism;
+
+  switch (mechanism.type) {
+    case 'fourbar': {
+      const p = mechanism.params;
+      sessionMech = {
         type: 'fourbar',
         params: {
           O2: [p.O2[0], p.O2[1]],
@@ -193,17 +341,33 @@ export function serializeSession(
         },
         branches: [p.branch],
         theta0: p.theta0,
-      },
-      ...extras,
-    };
-  }
-
-  if (mechanism.type === 'watt2') {
-    const p = mechanism.params;
-    return {
-      schema: 'linkage-studio/1',
-      units,
-      mechanism: {
+      };
+      break;
+    }
+    case 'watt1': {
+      const p = mechanism.params;
+      sessionMech = {
+        type: 'watt1',
+        params: {
+          O2: [p.O2[0], p.O2[1]],
+          O4: [p.O4[0], p.O4[1]],
+          a: p.a,
+          b: p.b,
+          c: p.c,
+          C: [p.C[0], p.C[1]],
+          E: [p.E[0], p.E[1]],
+          e: p.e,
+          f: p.f,
+          P: [p.P[0], p.P[1]],
+        },
+        branches: [p.branches[0], p.branches[1]],
+        theta0: p.theta0,
+      };
+      break;
+    }
+    case 'watt2': {
+      const p = mechanism.params;
+      sessionMech = {
         type: 'watt2',
         params: {
           O2: [p.O2[0], p.O2[1]],
@@ -219,38 +383,117 @@ export function serializeSession(
         },
         branches: [p.branches[0], p.branches[1]],
         theta0: p.theta0,
-      },
-      ...extras,
-    };
+      };
+      break;
+    }
+    case 'stephenson3': {
+      const p = mechanism.params;
+      sessionMech = {
+        type: 'stephenson3',
+        params: {
+          O2: [p.O2[0], p.O2[1]],
+          O4: [p.O4[0], p.O4[1]],
+          O6: [p.O6[0], p.O6[1]],
+          a: p.a,
+          b: p.b,
+          c: p.c,
+          C: [p.C[0], p.C[1]],
+          d2: p.d2,
+          f: p.f,
+          P: [p.P[0], p.P[1]],
+        },
+        branches: [p.branches[0], p.branches[1]],
+        theta0: p.theta0,
+      };
+      break;
+    }
+    case 'sliderCrank': {
+      const p = mechanism.params;
+      sessionMech = {
+        type: 'sliderCrank',
+        params: {
+          O2: [p.O2[0], p.O2[1]],
+          a: p.a,
+          b: p.b,
+          guideOrigin: [p.guideOrigin[0], p.guideOrigin[1]],
+          guideAngleRad: p.guideAngleRad,
+          P: [p.P[0], p.P[1]],
+        },
+        branches: [p.branch],
+        theta0: p.theta0,
+      };
+      break;
+    }
+    case 'invertedSliderCrank': {
+      const p = mechanism.params;
+      sessionMech = {
+        type: 'invertedSliderCrank',
+        params: {
+          O2: [p.O2[0], p.O2[1]],
+          O4: [p.O4[0], p.O4[1]],
+          a: p.a,
+          slotLength: p.slotLength,
+          P: [p.P[0], p.P[1]],
+        },
+        branches: [],
+        theta0: p.theta0,
+      };
+      break;
+    }
+    case 'sixbarSlider': {
+      const p = mechanism.params;
+      sessionMech = {
+        type: 'sixbarSlider',
+        params: {
+          O2: [p.O2[0], p.O2[1]],
+          O4: [p.O4[0], p.O4[1]],
+          a: p.a,
+          b: p.b,
+          c: p.c,
+          E: [p.E[0], p.E[1]],
+          e: p.e,
+          guideOrigin: [p.guideOrigin[0], p.guideOrigin[1]],
+          guideAngleRad: p.guideAngleRad,
+          P: [p.P[0], p.P[1]],
+        },
+        branches: [p.branches[0], p.branches[1]],
+        theta0: p.theta0,
+      };
+      break;
+    }
+    case 'actuatorFourBar': {
+      const p = mechanism.params;
+      sessionMech = {
+        type: 'actuatorFourBar',
+        params: {
+          O2: [p.O2[0], p.O2[1]],
+          O4: [p.O4[0], p.O4[1]],
+          O6: [p.O6[0], p.O6[1]],
+          a: p.a,
+          b: p.b,
+          c: p.c,
+          P: [p.P[0], p.P[1]],
+          minLength: p.minLength,
+          maxLength: p.maxLength,
+        },
+        branches: [p.branches[0], p.branches[1]],
+        theta0: 0,
+      };
+      break;
+    }
   }
 
-  const p = mechanism.params;
   return {
-    schema: 'linkage-studio/1',
+    schema: 'linkage-studio/2',
     units,
-    mechanism: {
-      type: 'stephenson3',
-      params: {
-        O2: [p.O2[0], p.O2[1]],
-        O4: [p.O4[0], p.O4[1]],
-        O6: [p.O6[0], p.O6[1]],
-        a: p.a,
-        b: p.b,
-        c: p.c,
-        C: [p.C[0], p.C[1]],
-        d2: p.d2,
-        f: p.f,
-        P: [p.P[0], p.P[1]],
-      },
-      branches: [p.branches[0], p.branches[1]],
-      theta0: p.theta0,
-    },
+    mechanism: sessionMech,
     ...extras,
   };
 }
 
 /**
- * Validate and parse an unknown JSON value into a SessionDocument.
+ * Validate and parse an unknown JSON value into a SessionDocument (schema v2).
+ * Transparently migrates legacy `linkage-studio/1` documents via `migrateSessionV1ToV2`.
  * Throws a descriptive Error if invalid.
  */
 export function parseSession(raw: unknown): SessionDocument {
@@ -258,13 +501,19 @@ export function parseSession(raw: unknown): SessionDocument {
     throw new Error('Session must be a JSON object');
   }
   const obj = raw as Record<string, unknown>;
-  if (obj['schema'] !== 'linkage-studio/1') {
-    throw new Error(`Unsupported session schema: ${String(obj['schema'])}`);
+  const schema = obj['schema'];
+  if (schema !== 'linkage-studio/1' && schema !== 'linkage-studio/2') {
+    throw new Error(`Unsupported session schema: ${String(schema)}`);
   }
 
-  const units: Unit = obj['units'] === 'in' ? 'in' : obj['units'] === 'mm' ? 'mm' : (() => {
-    throw new Error(`Invalid units: ${String(obj['units'])}`);
-  })();
+  const units: Unit =
+    obj['units'] === 'in'
+      ? 'in'
+      : obj['units'] === 'mm'
+        ? 'mm'
+        : (() => {
+            throw new Error(`Invalid units: ${String(obj['units'])}`);
+          })();
 
   const mechRaw = obj['mechanism'];
   if (!mechRaw || typeof mechRaw !== 'object') {
@@ -388,6 +637,20 @@ export function parseSession(raw: unknown): SessionDocument {
     if (typeof cr['minTransmissionAngleHard'] === 'boolean') {
       constraints.minTransmissionAngleHard = cr['minTransmissionAngleHard'];
     }
+    if (isFiniteNum(cr['maxPressureAngleDeg']) && cr['maxPressureAngleDeg'] > 0) {
+      constraints.maxPressureAngleDeg = cr['maxPressureAngleDeg'];
+    }
+    if (cr['actuatorBoundsMm'] === null) {
+      constraints.actuatorBoundsMm = null;
+    } else if (
+      Array.isArray(cr['actuatorBoundsMm']) &&
+      cr['actuatorBoundsMm'].length === 2 &&
+      isFiniteNum(cr['actuatorBoundsMm'][0]) &&
+      isFiniteNum(cr['actuatorBoundsMm'][1]) &&
+      cr['actuatorBoundsMm'][1] > cr['actuatorBoundsMm'][0]
+    ) {
+      constraints.actuatorBoundsMm = [cr['actuatorBoundsMm'][0], cr['actuatorBoundsMm'][1]];
+    }
     const boxRaw = cr['boundingBox'] ?? cr['box'];
     if (boxRaw === null) {
       constraints.boundingBox = null;
@@ -508,7 +771,15 @@ export function parseSession(raw: unknown): SessionDocument {
     const linkInertias: Partial<Record<MovingLinkId, LinkInertiaProps>> = {};
     if (lr['linkInertias'] && typeof lr['linkInertias'] === 'object') {
       const liRaw = lr['linkInertias'] as Record<string, unknown>;
-      for (const linkId of ['crank', 'coupler1', 'rocker1', 'coupler2', 'rocker2'] as const) {
+      for (const linkId of [
+        'crank',
+        'coupler1',
+        'rocker1',
+        'coupler2',
+        'rocker2',
+        'slider',
+        'actuator',
+      ] as const) {
         const entry = liRaw[linkId];
         if (!entry || typeof entry !== 'object') continue;
         const eo = entry as Record<string, unknown>;
@@ -573,93 +844,254 @@ export function parseSession(raw: unknown): SessionDocument {
     };
   }
 
+  let physical: SessionPhysical | undefined;
+  if (obj['physical'] && typeof obj['physical'] === 'object') {
+    const ph = obj['physical'] as Record<string, unknown>;
+    physical = {
+      ...(typeof ph['enabled'] === 'boolean' ? { enabled: ph['enabled'] } : {}),
+      pinDiameterMm: isFiniteNum(ph['pinDiameterMm']) && ph['pinDiameterMm'] > 0 ? ph['pinDiameterMm'] : 6,
+      bossDiameterMm: isFiniteNum(ph['bossDiameterMm']) && ph['bossDiameterMm'] > 0 ? ph['bossDiameterMm'] : 14,
+      minClearanceMm: isFiniteNum(ph['minClearanceMm']) && ph['minClearanceMm'] >= 0 ? ph['minClearanceMm'] : 1,
+    };
+  }
+
   const extras: Partial<
-    Pick<SessionDocument, 'view' | 'target' | 'constraints' | 'loads' | 'analysis'>
+    Pick<SessionDocument, 'view' | 'target' | 'constraints' | 'loads' | 'analysis' | 'physical'>
   > = {
     ...(view ? { view } : {}),
     ...(target ? { target } : {}),
     ...(constraints ? { constraints } : {}),
     ...(loads ? { loads } : {}),
     ...(analysis ? { analysis } : {}),
+    ...(physical ? { physical } : {}),
   };
+
+  // Handle v1 documents by parsing v1 mechanism and delegating to migrateSessionV1ToV2
+  if (schema === 'linkage-studio/1') {
+    if (type === 'fourbar') {
+      const b0 = parseBranch(branchesRaw[0], 'branches[0]');
+      const v1Doc: SessionDocumentV1 = {
+        schema: 'linkage-studio/1',
+        units,
+        mechanism: {
+          type: 'fourbar',
+          params: {
+            O2: parseVec2(pr['O2'], 'O2'),
+            O4: parseVec2(pr['O4'], 'O4'),
+            a: parsePositive(pr['a'], 'a'),
+            b: parsePositive(pr['b'], 'b'),
+            c: parsePositive(pr['c'], 'c'),
+            P: parseVec2(pr['P'], 'P'),
+          },
+          branches: [b0],
+          theta0,
+        },
+        ...(view ? { view } : {}),
+        ...(target ? { target } : {}),
+        ...(constraints ? { constraints } : {}),
+        ...(loads ? { loads } : {}),
+        ...(analysis ? { analysis } : {}),
+      };
+      return migrateSessionV1ToV2(v1Doc);
+    }
+    if (type === 'watt2') {
+      const b0 = parseBranch(branchesRaw[0], 'branches[0]');
+      const b1 = parseBranch(branchesRaw[1], 'branches[1]');
+      const v1Doc: SessionDocumentV1 = {
+        schema: 'linkage-studio/1',
+        units,
+        mechanism: {
+          type: 'watt2',
+          params: {
+            O2: parseVec2(pr['O2'], 'O2'),
+            O4: parseVec2(pr['O4'], 'O4'),
+            O6: parseVec2(pr['O6'], 'O6'),
+            a: parsePositive(pr['a'], 'a'),
+            b: parsePositive(pr['b'], 'b'),
+            c: parsePositive(pr['c'], 'c'),
+            E: parseVec2(pr['E'], 'E'),
+            e: parsePositive(pr['e'], 'e'),
+            f: parsePositive(pr['f'], 'f'),
+            P: parseVec2(pr['P'], 'P'),
+          },
+          branches: [b0, b1],
+          theta0,
+        },
+        ...(view ? { view } : {}),
+        ...(target ? { target } : {}),
+        ...(constraints ? { constraints } : {}),
+        ...(loads ? { loads } : {}),
+        ...(analysis ? { analysis } : {}),
+      };
+      return migrateSessionV1ToV2(v1Doc);
+    }
+    if (type === 'stephenson3') {
+      const b0 = parseBranch(branchesRaw[0], 'branches[0]');
+      const b1 = parseBranch(branchesRaw[1], 'branches[1]');
+      const v1Doc: SessionDocumentV1 = {
+        schema: 'linkage-studio/1',
+        units,
+        mechanism: {
+          type: 'stephenson3',
+          params: {
+            O2: parseVec2(pr['O2'], 'O2'),
+            O4: parseVec2(pr['O4'], 'O4'),
+            O6: parseVec2(pr['O6'], 'O6'),
+            a: parsePositive(pr['a'], 'a'),
+            b: parsePositive(pr['b'], 'b'),
+            c: parsePositive(pr['c'], 'c'),
+            C: parseVec2(pr['C'], 'C'),
+            d2: parsePositive(pr['d2'], 'd2'),
+            f: parsePositive(pr['f'], 'f'),
+            P: parseVec2(pr['P'], 'P'),
+          },
+          branches: [b0, b1],
+          theta0,
+        },
+        ...(view ? { view } : {}),
+        ...(target ? { target } : {}),
+        ...(constraints ? { constraints } : {}),
+        ...(loads ? { loads } : {}),
+        ...(analysis ? { analysis } : {}),
+      };
+      return migrateSessionV1ToV2(v1Doc);
+    }
+    throw new Error(`Unsupported mechanism type in v1 session: ${String(type)}`);
+  }
+
+  // Schema v2 parsing for all 8 mechanism types
+  let sessionMech: SessionMechanism;
 
   if (type === 'fourbar') {
     const b0 = parseBranch(branchesRaw[0], 'branches[0]');
-    return {
-      schema: 'linkage-studio/1',
-      units,
-      mechanism: {
-        type: 'fourbar',
-        params: {
-          O2: parseVec2(pr['O2'], 'O2'),
-          O4: parseVec2(pr['O4'], 'O4'),
-          a: parsePositive(pr['a'], 'a'),
-          b: parsePositive(pr['b'], 'b'),
-          c: parsePositive(pr['c'], 'c'),
-          P: parseVec2(pr['P'], 'P'),
-        },
-        branches: [b0],
-        theta0,
-      },
-      ...extras,
+    const params = {
+      O2: parseVec2(pr['O2'], 'O2'),
+      O4: parseVec2(pr['O4'], 'O4'),
+      a: parsePositive(pr['a'], 'a'),
+      b: parsePositive(pr['b'], 'b'),
+      c: parsePositive(pr['c'], 'c'),
+      P: parseVec2(pr['P'], 'P'),
     };
-  }
-
-  if (type === 'watt2') {
+    sessionMech = { type: 'fourbar', params, branches: [b0], theta0 };
+  } else if (type === 'watt1') {
     const b0 = parseBranch(branchesRaw[0], 'branches[0]');
     const b1 = parseBranch(branchesRaw[1], 'branches[1]');
-    return {
-      schema: 'linkage-studio/1',
-      units,
-      mechanism: {
-        type: 'watt2',
-        params: {
-          O2: parseVec2(pr['O2'], 'O2'),
-          O4: parseVec2(pr['O4'], 'O4'),
-          O6: parseVec2(pr['O6'], 'O6'),
-          a: parsePositive(pr['a'], 'a'),
-          b: parsePositive(pr['b'], 'b'),
-          c: parsePositive(pr['c'], 'c'),
-          E: parseVec2(pr['E'], 'E'),
-          e: parsePositive(pr['e'], 'e'),
-          f: parsePositive(pr['f'], 'f'),
-          P: parseVec2(pr['P'], 'P'),
-        },
-        branches: [b0, b1],
-        theta0,
-      },
-      ...extras,
+    const params = {
+      O2: parseVec2(pr['O2'], 'O2'),
+      O4: parseVec2(pr['O4'], 'O4'),
+      a: parsePositive(pr['a'], 'a'),
+      b: parsePositive(pr['b'], 'b'),
+      c: parsePositive(pr['c'], 'c'),
+      C: parseVec2(pr['C'], 'C'),
+      E: parseVec2(pr['E'], 'E'),
+      e: parsePositive(pr['e'], 'e'),
+      f: parsePositive(pr['f'], 'f'),
+      P: parseVec2(pr['P'], 'P'),
     };
-  }
-
-  if (type === 'stephenson3') {
+    sessionMech = { type: 'watt1', params, branches: [b0, b1], theta0 };
+  } else if (type === 'watt2') {
     const b0 = parseBranch(branchesRaw[0], 'branches[0]');
     const b1 = parseBranch(branchesRaw[1], 'branches[1]');
-    return {
-      schema: 'linkage-studio/1',
-      units,
-      mechanism: {
-        type: 'stephenson3',
-        params: {
-          O2: parseVec2(pr['O2'], 'O2'),
-          O4: parseVec2(pr['O4'], 'O4'),
-          O6: parseVec2(pr['O6'], 'O6'),
-          a: parsePositive(pr['a'], 'a'),
-          b: parsePositive(pr['b'], 'b'),
-          c: parsePositive(pr['c'], 'c'),
-          C: parseVec2(pr['C'], 'C'),
-          d2: parsePositive(pr['d2'], 'd2'),
-          f: parsePositive(pr['f'], 'f'),
-          P: parseVec2(pr['P'], 'P'),
-        },
-        branches: [b0, b1],
-        theta0,
-      },
-      ...extras,
+    const params = {
+      O2: parseVec2(pr['O2'], 'O2'),
+      O4: parseVec2(pr['O4'], 'O4'),
+      O6: parseVec2(pr['O6'], 'O6'),
+      a: parsePositive(pr['a'], 'a'),
+      b: parsePositive(pr['b'], 'b'),
+      c: parsePositive(pr['c'], 'c'),
+      E: parseVec2(pr['E'], 'E'),
+      e: parsePositive(pr['e'], 'e'),
+      f: parsePositive(pr['f'], 'f'),
+      P: parseVec2(pr['P'], 'P'),
     };
+    sessionMech = { type: 'watt2', params, branches: [b0, b1], theta0 };
+  } else if (type === 'stephenson3') {
+    const b0 = parseBranch(branchesRaw[0], 'branches[0]');
+    const b1 = parseBranch(branchesRaw[1], 'branches[1]');
+    const params = {
+      O2: parseVec2(pr['O2'], 'O2'),
+      O4: parseVec2(pr['O4'], 'O4'),
+      O6: parseVec2(pr['O6'], 'O6'),
+      a: parsePositive(pr['a'], 'a'),
+      b: parsePositive(pr['b'], 'b'),
+      c: parsePositive(pr['c'], 'c'),
+      C: parseVec2(pr['C'], 'C'),
+      d2: parsePositive(pr['d2'], 'd2'),
+      f: parsePositive(pr['f'], 'f'),
+      P: parseVec2(pr['P'], 'P'),
+    };
+    sessionMech = { type: 'stephenson3', params, branches: [b0, b1], theta0 };
+  } else if (type === 'sliderCrank') {
+    const b0 = parseBranch(branchesRaw[0], 'branches[0]');
+    const params = {
+      O2: parseVec2(pr['O2'], 'O2'),
+      a: parsePositive(pr['a'], 'a'),
+      b: parsePositive(pr['b'], 'b'),
+      guideOrigin: parseVec2(pr['guideOrigin'], 'guideOrigin'),
+      guideAngleRad: parseFinite(pr['guideAngleRad'], 'guideAngleRad'),
+      P: parseVec2(pr['P'], 'P'),
+    };
+    sessionMech = { type: 'sliderCrank', params, branches: [b0], theta0 };
+  } else if (type === 'invertedSliderCrank') {
+    const params = {
+      O2: parseVec2(pr['O2'], 'O2'),
+      O4: parseVec2(pr['O4'], 'O4'),
+      a: parsePositive(pr['a'], 'a'),
+      slotLength: parsePositive(pr['slotLength'], 'slotLength'),
+      P: parseVec2(pr['P'], 'P'),
+    };
+    sessionMech = { type: 'invertedSliderCrank', params, branches: [], theta0 };
+  } else if (type === 'sixbarSlider') {
+    const b0 = parseBranch(branchesRaw[0], 'branches[0]');
+    const b1 = parseBranch(branchesRaw[1], 'branches[1]');
+    const params = {
+      O2: parseVec2(pr['O2'], 'O2'),
+      O4: parseVec2(pr['O4'], 'O4'),
+      a: parsePositive(pr['a'], 'a'),
+      b: parsePositive(pr['b'], 'b'),
+      c: parsePositive(pr['c'], 'c'),
+      E: parseVec2(pr['E'], 'E'),
+      e: parsePositive(pr['e'], 'e'),
+      guideOrigin: parseVec2(pr['guideOrigin'], 'guideOrigin'),
+      guideAngleRad: parseFinite(pr['guideAngleRad'], 'guideAngleRad'),
+      P: parseVec2(pr['P'], 'P'),
+    };
+    sessionMech = { type: 'sixbarSlider', params, branches: [b0, b1], theta0 };
+  } else if (type === 'actuatorFourBar') {
+    const b0 = parseBranch(branchesRaw[0], 'branches[0]');
+    const b1 = parseBranch(branchesRaw[1], 'branches[1]');
+    const minLength = parsePositive(pr['minLength'], 'minLength');
+    const maxLength = parsePositive(pr['maxLength'], 'maxLength');
+    if (maxLength <= minLength) {
+      throw new Error('actuatorFourBar requires maxLength > minLength');
+    }
+    const params = {
+      O2: parseVec2(pr['O2'], 'O2'),
+      O4: parseVec2(pr['O4'], 'O4'),
+      O6: parseVec2(pr['O6'], 'O6'),
+      a: parsePositive(pr['a'], 'a'),
+      b: parsePositive(pr['b'], 'b'),
+      c: parsePositive(pr['c'], 'c'),
+      P: parseVec2(pr['P'], 'P'),
+      minLength,
+      maxLength,
+    };
+    sessionMech = {
+      type: 'actuatorFourBar',
+      params,
+      branches: [b0, b1],
+      theta0: 0,
+    };
+  } else {
+    throw new Error(`Unsupported mechanism type: ${String(type)}`);
   }
 
-  throw new Error(`Unsupported mechanism type: ${String(type)}`);
+  return {
+    schema: 'linkage-studio/2',
+    units,
+    mechanism: sessionMech,
+    ...extras,
+  };
 }
 
 /**
@@ -667,55 +1099,134 @@ export function parseSession(raw: unknown): SessionDocument {
  */
 export function sessionToMechanism(doc: SessionDocument): MechanismConfig {
   const m = doc.mechanism;
-  if (m.type === 'fourbar') {
-    return {
-      type: 'fourbar',
-      params: {
-        O2: [m.params.O2[0], m.params.O2[1]],
-        O4: [m.params.O4[0], m.params.O4[1]],
-        a: m.params.a,
-        b: m.params.b,
-        c: m.params.c,
-        P: [m.params.P[0], m.params.P[1]],
-        branch: m.branches[0],
-        theta0: m.theta0,
-      },
-    };
+  switch (m.type) {
+    case 'fourbar':
+      return {
+        type: 'fourbar',
+        params: {
+          O2: [m.params.O2[0], m.params.O2[1]],
+          O4: [m.params.O4[0], m.params.O4[1]],
+          a: m.params.a,
+          b: m.params.b,
+          c: m.params.c,
+          P: [m.params.P[0], m.params.P[1]],
+          branch: m.branches[0],
+          theta0: m.theta0,
+        },
+      };
+    case 'watt1':
+      return {
+        type: 'watt1',
+        params: {
+          O2: [m.params.O2[0], m.params.O2[1]],
+          O4: [m.params.O4[0], m.params.O4[1]],
+          a: m.params.a,
+          b: m.params.b,
+          c: m.params.c,
+          C: [m.params.C[0], m.params.C[1]],
+          E: [m.params.E[0], m.params.E[1]],
+          e: m.params.e,
+          f: m.params.f,
+          P: [m.params.P[0], m.params.P[1]],
+          branches: [m.branches[0], m.branches[1]],
+          theta0: m.theta0,
+        },
+      };
+    case 'watt2':
+      return {
+        type: 'watt2',
+        params: {
+          O2: [m.params.O2[0], m.params.O2[1]],
+          O4: [m.params.O4[0], m.params.O4[1]],
+          O6: [m.params.O6[0], m.params.O6[1]],
+          a: m.params.a,
+          b: m.params.b,
+          c: m.params.c,
+          E: [m.params.E[0], m.params.E[1]],
+          e: m.params.e,
+          f: m.params.f,
+          P: [m.params.P[0], m.params.P[1]],
+          branches: [m.branches[0], m.branches[1]],
+          theta0: m.theta0,
+        },
+      };
+    case 'stephenson3':
+      return {
+        type: 'stephenson3',
+        params: {
+          O2: [m.params.O2[0], m.params.O2[1]],
+          O4: [m.params.O4[0], m.params.O4[1]],
+          O6: [m.params.O6[0], m.params.O6[1]],
+          a: m.params.a,
+          b: m.params.b,
+          c: m.params.c,
+          C: [m.params.C[0], m.params.C[1]],
+          d2: m.params.d2,
+          f: m.params.f,
+          P: [m.params.P[0], m.params.P[1]],
+          branches: [m.branches[0], m.branches[1]],
+          theta0: m.theta0,
+        },
+      };
+    case 'sliderCrank':
+      return {
+        type: 'sliderCrank',
+        params: {
+          O2: [m.params.O2[0], m.params.O2[1]],
+          a: m.params.a,
+          b: m.params.b,
+          guideOrigin: [m.params.guideOrigin[0], m.params.guideOrigin[1]],
+          guideAngleRad: m.params.guideAngleRad,
+          P: [m.params.P[0], m.params.P[1]],
+          branch: m.branches[0],
+          theta0: m.theta0,
+        },
+      };
+    case 'invertedSliderCrank':
+      return {
+        type: 'invertedSliderCrank',
+        params: {
+          O2: [m.params.O2[0], m.params.O2[1]],
+          O4: [m.params.O4[0], m.params.O4[1]],
+          a: m.params.a,
+          slotLength: m.params.slotLength,
+          P: [m.params.P[0], m.params.P[1]],
+          theta0: m.theta0,
+        },
+      };
+    case 'sixbarSlider':
+      return {
+        type: 'sixbarSlider',
+        params: {
+          O2: [m.params.O2[0], m.params.O2[1]],
+          O4: [m.params.O4[0], m.params.O4[1]],
+          a: m.params.a,
+          b: m.params.b,
+          c: m.params.c,
+          E: [m.params.E[0], m.params.E[1]],
+          e: m.params.e,
+          guideOrigin: [m.params.guideOrigin[0], m.params.guideOrigin[1]],
+          guideAngleRad: m.params.guideAngleRad,
+          P: [m.params.P[0], m.params.P[1]],
+          branches: [m.branches[0], m.branches[1]],
+          theta0: m.theta0,
+        },
+      };
+    case 'actuatorFourBar':
+      return {
+        type: 'actuatorFourBar',
+        params: {
+          O2: [m.params.O2[0], m.params.O2[1]],
+          O4: [m.params.O4[0], m.params.O4[1]],
+          O6: [m.params.O6[0], m.params.O6[1]],
+          a: m.params.a,
+          b: m.params.b,
+          c: m.params.c,
+          P: [m.params.P[0], m.params.P[1]],
+          minLength: m.params.minLength,
+          maxLength: m.params.maxLength,
+          branches: [m.branches[0], m.branches[1]],
+        },
+      };
   }
-  if (m.type === 'watt2') {
-    return {
-      type: 'watt2',
-      params: {
-        O2: [m.params.O2[0], m.params.O2[1]],
-        O4: [m.params.O4[0], m.params.O4[1]],
-        O6: [m.params.O6[0], m.params.O6[1]],
-        a: m.params.a,
-        b: m.params.b,
-        c: m.params.c,
-        E: [m.params.E[0], m.params.E[1]],
-        e: m.params.e,
-        f: m.params.f,
-        P: [m.params.P[0], m.params.P[1]],
-        branches: [m.branches[0], m.branches[1]],
-        theta0: m.theta0,
-      },
-    };
-  }
-  return {
-    type: 'stephenson3',
-    params: {
-      O2: [m.params.O2[0], m.params.O2[1]],
-      O4: [m.params.O4[0], m.params.O4[1]],
-      O6: [m.params.O6[0], m.params.O6[1]],
-      a: m.params.a,
-      b: m.params.b,
-      c: m.params.c,
-      C: [m.params.C[0], m.params.C[1]],
-      d2: m.params.d2,
-      f: m.params.f,
-      P: [m.params.P[0], m.params.P[1]],
-      branches: [m.branches[0], m.branches[1]],
-      theta0: m.theta0,
-    },
-  };
 }

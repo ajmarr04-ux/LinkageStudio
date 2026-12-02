@@ -13,6 +13,7 @@ import type {
   Watt2Params,
 } from './types.js';
 import { TWO_PI, normalizeAngleRad } from './units.js';
+import { createSolvePlan, executeSolvePlan, getMechanismTopology } from './plan.js';
 
 export interface DyadResult {
   assembled: boolean;
@@ -99,6 +100,143 @@ export function solveRigidPoint(
   const ex = dx * invLen;
   const ey = dy * invLen;
   return [j1x + u * ex - v * ey, j1y + u * ey + v * ex];
+}
+
+export interface SliderDyadResult {
+  assembled: boolean;
+  x: number;
+  y: number;
+  /** Signed coordinate along guide line from Q (or pin distance for RPR) in mm */
+  s: number;
+  /** Discriminant altitude h in mm (0 at limit/toggle positions) */
+  h: number;
+  /** Pressure angle in radians in [0, pi/2] (0 = ideal inline push) */
+  pressureAngle: number;
+  /** Transmission angle mu = pi/2 - pressureAngle in radians */
+  mu: number;
+}
+
+/**
+ * Closed-form RRP dyad solver: joint J slides on line Q + s*d and is linked to P1 by length L1.
+ * Solves |Q + s*d - P1| = L1 via quadratic; branch = +1 or -1 selects the root.
+ */
+export function solveRRPDyad(
+  p1x: number,
+  p1y: number,
+  qx: number,
+  qy: number,
+  dx: number,
+  dy: number,
+  L1: number,
+  branch: Branch,
+): SliderDyadResult {
+  const dLen = Math.hypot(dx, dy);
+  if (dLen <= 1e-12 || L1 <= 0) {
+    return { assembled: false, x: NaN, y: NaN, s: NaN, h: NaN, pressureAngle: NaN, mu: NaN };
+  }
+  const ux = dx / dLen;
+  const uy = dy / dLen;
+
+  const wx = qx - p1x;
+  const wy = qy - p1y;
+  const proj = wx * ux + wy * uy;
+  // Signed perpendicular distance from P1 to guide line
+  const perp = -wx * uy + wy * ux;
+
+  let hSq = L1 * L1 - perp * perp;
+  const scale = Math.max(L1, Math.hypot(wx, wy));
+  const tol = 1e-9 * scale * scale;
+  if (hSq < -tol) {
+    return { assembled: false, x: NaN, y: NaN, s: NaN, h: NaN, pressureAngle: NaN, mu: NaN };
+  }
+  if (hSq < 0) hSq = 0;
+
+  const h = Math.sqrt(hSq);
+  const s = -proj + branch * h;
+  const jx = qx + s * ux;
+  const jy = qy + s * uy;
+
+  // Pressure angle: angle between push link (J - P1) and slide direction u
+  let cosAlpha = Math.abs((jx - p1x) * ux + (jy - p1y) * uy) / L1;
+  if (cosAlpha > 1) cosAlpha = 1;
+  const pressureAngle = Math.acos(cosAlpha);
+  const mu = Math.PI * 0.5 - pressureAngle;
+
+  return { assembled: true, x: jx, y: jy, s, h, pressureAngle, mu };
+}
+
+/**
+ * Closed-form RPR (inverted slider) dyad solver:
+ * A slotted link pivoted at P1 passes through a sliding/pivoting block at P2.
+ * Output point lies at distance `offset` from P1 along (P2 - P1)/|P2 - P1|.
+ */
+export function solveRPRDyad(
+  p1x: number,
+  p1y: number,
+  p2x: number,
+  p2y: number,
+  offset: number,
+): SliderDyadResult {
+  const dx = p2x - p1x;
+  const dy = p2y - p1y;
+  const s = Math.hypot(dx, dy);
+  if (s <= 1e-12) {
+    return { assembled: false, x: NaN, y: NaN, s: NaN, h: NaN, pressureAngle: NaN, mu: NaN };
+  }
+  const invS = 1 / s;
+  const ux = dx * invS;
+  const uy = dy * invS;
+  const jx = p1x + offset * ux;
+  const jy = p1y + offset * uy;
+
+  return {
+    assembled: true,
+    x: jx,
+    y: jy,
+    s,
+    h: s,
+    pressureAngle: 0,
+    mu: Math.PI * 0.5,
+  };
+}
+
+/**
+ * Closed-form PRR dyad solver (mirror of RRP):
+ * The slider guide line is carried by a moving link (gj1 -> gj2) at local origin (u, v) and
+ * local angle `localAngleRad`, while joint J stays at distance L1 from known point P1.
+ */
+export function solvePRRDyad(
+  p1x: number,
+  p1y: number,
+  gj1x: number,
+  gj1y: number,
+  gj2x: number,
+  gj2y: number,
+  localOriginU: number,
+  localOriginV: number,
+  localAngleRad: number,
+  L1: number,
+  branch: Branch,
+): SliderDyadResult {
+  const gdx = gj2x - gj1x;
+  const gdy = gj2y - gj1y;
+  const gLen = Math.hypot(gdx, gdy);
+  if (gLen <= 1e-12) {
+    return { assembled: false, x: NaN, y: NaN, s: NaN, h: NaN, pressureAngle: NaN, mu: NaN };
+  }
+  const q = solveRigidPoint(gj1x, gj1y, gj2x, gj2y, localOriginU, localOriginV);
+  const carrierAngle = Math.atan2(gdy, gdx);
+  const worldAngle = carrierAngle + localAngleRad;
+  return solveRRPDyad(
+    p1x,
+    p1y,
+    q[0],
+    q[1],
+    Math.cos(worldAngle),
+    Math.sin(worldAngle),
+    L1,
+    branch,
+  );
 }
 
 /**
@@ -516,45 +654,67 @@ export function solveMechanismPose(
     };
   }
 
-  // Stephenson III
-  const p = mechanism.params;
-  const sigma1 = branchOverrides?.[0] ?? p.branches[0];
-  const sigma2 = branchOverrides?.[1] ?? p.branches[1];
+  if (mechanism.type === 'stephenson3') {
+    const p = mechanism.params;
+    const sigma1 = branchOverrides?.[0] ?? p.branches[0];
+    const sigma2 = branchOverrides?.[1] ?? p.branches[1];
 
-  const ax = p.O2[0] + p.a * Math.cos(theta);
-  const ay = p.O2[1] + p.a * Math.sin(theta);
+    const ax = p.O2[0] + p.a * Math.cos(theta);
+    const ay = p.O2[1] + p.a * Math.sin(theta);
 
-  const d1 = solveRRDyad(ax, ay, p.O4[0], p.O4[1], p.b, p.c, sigma1);
-  if (!d1.assembled) {
+    const d1 = solveRRDyad(ax, ay, p.O4[0], p.O4[1], p.b, p.c, sigma1);
+    if (!d1.assembled) {
+      return {
+        type: 'stephenson3',
+        theta,
+        assembled: false,
+        failedDyad: 0,
+        joints: {
+          O2: [p.O2[0], p.O2[1]],
+          O4: [p.O4[0], p.O4[1]],
+          O6: [p.O6[0], p.O6[1]],
+          A: [ax, ay],
+          B: [NaN, NaN],
+          C: [NaN, NaN],
+          D: [NaN, NaN],
+          P: [NaN, NaN],
+        },
+        mu: [NaN, NaN],
+        h: [NaN, NaN],
+        branches: [sigma1, sigma2],
+      };
+    }
+
+    const C = solveRigidPoint(ax, ay, d1.x, d1.y, p.C[0], p.C[1]);
+    const d2 = solveRRDyad(C[0], C[1], p.O6[0], p.O6[1], p.d2, p.f, sigma2);
+    if (!d2.assembled) {
+      return {
+        type: 'stephenson3',
+        theta,
+        assembled: false,
+        failedDyad: 1,
+        joints: {
+          O2: [p.O2[0], p.O2[1]],
+          O4: [p.O4[0], p.O4[1]],
+          O6: [p.O6[0], p.O6[1]],
+          A: [ax, ay],
+          B: [d1.x, d1.y],
+          C,
+          D: [NaN, NaN],
+          P: [NaN, NaN],
+        },
+        mu: [d1.mu, NaN],
+        h: [d1.h, NaN],
+        branches: [sigma1, sigma2],
+      };
+    }
+
+    const P = solveRigidPoint(C[0], C[1], d2.x, d2.y, p.P[0], p.P[1]);
     return {
       type: 'stephenson3',
       theta,
-      assembled: false,
-      failedDyad: 0,
-      joints: {
-        O2: [p.O2[0], p.O2[1]],
-        O4: [p.O4[0], p.O4[1]],
-        O6: [p.O6[0], p.O6[1]],
-        A: [ax, ay],
-        B: [NaN, NaN],
-        C: [NaN, NaN],
-        D: [NaN, NaN],
-        P: [NaN, NaN],
-      },
-      mu: [NaN, NaN],
-      h: [NaN, NaN],
-      branches: [sigma1, sigma2],
-    };
-  }
-
-  const C = solveRigidPoint(ax, ay, d1.x, d1.y, p.C[0], p.C[1]);
-  const d2 = solveRRDyad(C[0], C[1], p.O6[0], p.O6[1], p.d2, p.f, sigma2);
-  if (!d2.assembled) {
-    return {
-      type: 'stephenson3',
-      theta,
-      assembled: false,
-      failedDyad: 1,
+      assembled: true,
+      failedDyad: -1,
       joints: {
         O2: [p.O2[0], p.O2[1]],
         O4: [p.O4[0], p.O4[1]],
@@ -562,34 +722,54 @@ export function solveMechanismPose(
         A: [ax, ay],
         B: [d1.x, d1.y],
         C,
-        D: [NaN, NaN],
-        P: [NaN, NaN],
+        D: [d2.x, d2.y],
+        P,
       },
-      mu: [d1.mu, NaN],
-      h: [d1.h, NaN],
+      mu: [d1.mu, d2.mu],
+      h: [d1.h, d2.h],
       branches: [sigma1, sigma2],
     };
   }
 
-  const P = solveRigidPoint(C[0], C[1], d2.x, d2.y, p.P[0], p.P[1]);
+  // Compiled-plan execution for Watt I, slider-crank, inverted slider-crank, 6-bar slider, and actuator 4-bar
+  const plan = createSolvePlan(mechanism);
+  const topo = getMechanismTopology(mechanism.type);
+  const res = executeSolvePlan(plan, theta, branchOverrides);
+
+  const joints: Record<string, Vec2> = {};
+  for (const jid of topo.allJoints) {
+    joints[jid] = res.joints[jid] ?? [NaN, NaN];
+  }
+
+  const dyadCount = topo.dyadLabels.length;
+  const mu: number[] = [];
+  const h: number[] = [];
+  for (let d = 0; d < dyadCount; d++) {
+    mu.push(res.transmissionAngles[d] ?? NaN);
+    h.push(res.dyadAltitudes[d] ?? NaN);
+  }
+
+  const branches: Branch[] =
+    branchOverrides && branchOverrides.length > 0
+      ? [...branchOverrides]
+      : mechanism.type === 'sliderCrank'
+        ? [mechanism.params.branch]
+        : mechanism.type === 'invertedSliderCrank'
+          ? []
+          : [...mechanism.params.branches];
+
   return {
-    type: 'stephenson3',
+    type: mechanism.type,
     theta,
-    assembled: true,
-    failedDyad: -1,
-    joints: {
-      O2: [p.O2[0], p.O2[1]],
-      O4: [p.O4[0], p.O4[1]],
-      O6: [p.O6[0], p.O6[1]],
-      A: [ax, ay],
-      B: [d1.x, d1.y],
-      C,
-      D: [d2.x, d2.y],
-      P,
-    },
-    mu: [d1.mu, d2.mu],
-    h: [d1.h, d2.h],
-    branches: [sigma1, sigma2],
+    inputKind: plan.inputKind,
+    assembled: res.assembled,
+    failedDyad: res.failedDyad,
+    joints,
+    mu,
+    h,
+    ...(res.pressureAngles.length > 0 ? { pressureAngles: res.pressureAngles } : {}),
+    ...(res.sliderPositions.length > 0 ? { sliderPositions: res.sliderPositions } : {}),
+    branches,
   };
 }
 
@@ -637,102 +817,424 @@ function evalSecondDyadMargin(
 }
 
 /**
- * Find limit / dead-point crank angles for any supported mechanism.
- * Loop 1 limits are analytic; Loop 2 limits are bracketed over 720 samples and refined by bisection.
+ * Find limit / dead-point crank angles (or actuator lengths) for any supported mechanism.
+ * Loop 1 limits are analytic where applicable; Loop 2 & slider limits are bracketed and refined by bisection.
  */
 export function findMechanismLimitAngles(mechanism: MechanismConfig): MechanismDeadPoint[] {
-  const loop1Params: FourBarParams =
-    mechanism.type === 'fourbar'
-      ? mechanism.params
-      : {
-          O2: mechanism.params.O2,
-          O4: mechanism.params.O4,
-          a: mechanism.params.a,
-          b: mechanism.params.b,
-          c: mechanism.params.c,
-          P: [0, 0],
-          branch: mechanism.params.branches[0],
-          theta0: mechanism.params.theta0,
-        };
-
-  const results: MechanismDeadPoint[] = findCrankLimitAngles(loop1Params).map((dp) => ({
-    ...dp,
-    dyadIndex: 0,
-  }));
-
   if (mechanism.type === 'fourbar') {
-    return results;
+    return findCrankLimitAngles(mechanism.params).map((dp) => ({ ...dp, dyadIndex: 0 }));
   }
 
-  // Numerical bracketing + bisection for Loop 2 dyad limits
-  const N = 720;
-  const step = TWO_PI / N;
-  const samples: Array<{ theta: number; loop1Assembled: boolean; extMargin: number; foldMargin: number }> = [];
-  for (let i = 0; i < N; i++) {
-    const th = i * step;
-    samples.push({ theta: th, ...evalSecondDyadMargin(mechanism, th) });
-  }
+  if (mechanism.type === 'watt2' || mechanism.type === 'stephenson3') {
+    const loop1Params: FourBarParams = {
+      O2: mechanism.params.O2,
+      O4: mechanism.params.O4,
+      a: mechanism.params.a,
+      b: mechanism.params.b,
+      c: mechanism.params.c,
+      P: [0, 0],
+      branch: mechanism.params.branches[0],
+      theta0: mechanism.params.theta0,
+    };
 
-  const bisectRoot = (
-    tLo: number,
-    tHi: number,
-    valLo: number,
-    kind: 'extended' | 'folded',
-  ): number => {
-    let a = tLo;
-    let b = tHi;
-    let fa = valLo;
-    for (let iter = 0; iter < 36; iter++) {
-      const mid = 0.5 * (a + b);
-      const m = evalSecondDyadMargin(mechanism, mid);
-      const fm = kind === 'extended' ? m.extMargin : m.foldMargin;
-      if (!Number.isFinite(fm)) break;
-      if (fa * fm <= 0) {
-        b = mid;
-      } else {
-        a = mid;
-        fa = fm;
+    const results: MechanismDeadPoint[] = findCrankLimitAngles(loop1Params).map((dp) => ({
+      ...dp,
+      dyadIndex: 0,
+    }));
+
+    const N = 720;
+    const step = TWO_PI / N;
+    const samples: Array<{
+      theta: number;
+      loop1Assembled: boolean;
+      extMargin: number;
+      foldMargin: number;
+    }> = [];
+    for (let i = 0; i < N; i++) {
+      const th = i * step;
+      samples.push({ theta: th, ...evalSecondDyadMargin(mechanism, th) });
+    }
+
+    const bisectRoot = (
+      tLo: number,
+      tHi: number,
+      valLo: number,
+      kind: 'extended' | 'folded',
+    ): number => {
+      let a = tLo;
+      let b = tHi;
+      let fa = valLo;
+      for (let iter = 0; iter < 36; iter++) {
+        const mid = 0.5 * (a + b);
+        const m = evalSecondDyadMargin(mechanism, mid);
+        const fm = kind === 'extended' ? m.extMargin : m.foldMargin;
+        if (!Number.isFinite(fm)) break;
+        if (fa * fm <= 0) {
+          b = mid;
+        } else {
+          a = mid;
+          fa = fm;
+        }
+      }
+      return normalizeAngleRad(0.5 * (a + b));
+    };
+
+    for (let i = 0; i < N; i++) {
+      const s0 = samples[i]!;
+      const s1 = samples[(i + 1) % N]!;
+      if (!s0.loop1Assembled || !s1.loop1Assembled) continue;
+      const t0 = s0.theta;
+      const t1 = i + 1 < N ? s1.theta : TWO_PI;
+
+      if (s0.extMargin * s1.extMargin < 0) {
+        results.push({
+          theta: bisectRoot(t0, t1, s0.extMargin, 'extended'),
+          kind: 'extended',
+          dyadIndex: 1,
+        });
+      }
+      if (s0.foldMargin * s1.foldMargin < 0) {
+        results.push({
+          theta: bisectRoot(t0, t1, s0.foldMargin, 'folded'),
+          kind: 'folded',
+          dyadIndex: 1,
+        });
       }
     }
-    return normalizeAngleRad(0.5 * (a + b));
-  };
 
-  for (let i = 0; i < N; i++) {
-    const s0 = samples[i]!;
-    const s1 = samples[(i + 1) % N]!;
-    if (!s0.loop1Assembled || !s1.loop1Assembled) continue;
-    const t0 = s0.theta;
-    const t1 = i + 1 < N ? s1.theta : TWO_PI;
+    results.sort((u, v) => u.theta - v.theta);
+    const deduped: MechanismDeadPoint[] = [];
+    for (const item of results) {
+      const prev = deduped[deduped.length - 1];
+      if (!prev || Math.abs(item.theta - prev.theta) > 1e-5 || prev.dyadIndex !== item.dyadIndex) {
+        deduped.push(item);
+      }
+    }
+    return deduped;
+  }
 
-    if (s0.extMargin * s1.extMargin < 0) {
-      results.push({
-        theta: bisectRoot(t0, t1, s0.extMargin, 'extended'),
-        kind: 'extended',
-        dyadIndex: 1,
-      });
+  // Generic bracketing for Watt I, slider mechanisms, and actuator 4-bar
+  const plan = createSolvePlan(mechanism);
+  const results: MechanismDeadPoint[] = [];
+
+  if (mechanism.type === 'watt1' || mechanism.type === 'sixbarSlider') {
+    const loop1Params: FourBarParams = {
+      O2: mechanism.params.O2,
+      O4: mechanism.params.O4,
+      a: mechanism.params.a,
+      b: mechanism.params.b,
+      c: mechanism.params.c,
+      P: [0, 0],
+      branch: mechanism.params.branches[0],
+      theta0: mechanism.params.theta0,
+    };
+    for (const dp of findCrankLimitAngles(loop1Params)) {
+      results.push({ ...dp, dyadIndex: 0 });
     }
-    if (s0.foldMargin * s1.foldMargin < 0) {
-      results.push({
-        theta: bisectRoot(t0, t1, s0.foldMargin, 'folded'),
-        kind: 'folded',
-        dyadIndex: 1,
-      });
+  }
+
+  const N = 360;
+  const isActuator = plan.inputKind === 'actuator';
+  const startVal = isActuator ? (plan.actuatorBounds?.[0] ?? 10) : 0;
+  const endVal = isActuator ? (plan.actuatorBounds?.[1] ?? 100) : TWO_PI;
+  const span = endVal - startVal;
+  const step = span / N;
+
+  let prev = executeSolvePlan(plan, startVal);
+  for (let i = 1; i <= N; i++) {
+    const t0 = startVal + (i - 1) * step;
+    const t1 = startVal + i * step;
+    const cur = executeSolvePlan(plan, isActuator ? t1 : i < N ? t1 : startVal);
+    if (prev.assembled !== cur.assembled) {
+      let lo = t0;
+      let hi = t1;
+      const loAssem = prev.assembled;
+      const dyadIdx = prev.assembled ? (cur.failedDyad === 1 ? 1 : 0) : prev.failedDyad === 1 ? 1 : 0;
+      for (let iter = 0; iter < 30; iter++) {
+        const mid = 0.5 * (lo + hi);
+        const mRes = executeSolvePlan(plan, mid);
+        if (mRes.assembled === loAssem) lo = mid;
+        else hi = mid;
+      }
+      const root = isActuator ? 0.5 * (lo + hi) : normalizeAngleRad(0.5 * (lo + hi));
+      if (!results.some((r) => Math.abs(r.theta - root) < 1e-4 && r.dyadIndex === dyadIdx)) {
+        results.push({ theta: root, kind: 'extended', dyadIndex: dyadIdx });
+      }
     }
+    prev = cur;
   }
 
   results.sort((u, v) => u.theta - v.theta);
-  const deduped: MechanismDeadPoint[] = [];
-  for (const item of results) {
-    const prev = deduped[deduped.length - 1];
-    if (!prev || Math.abs(item.theta - prev.theta) > 1e-5 || prev.dyadIndex !== item.dyadIndex) {
-      deduped.push(item);
-    }
-  }
-  return deduped;
+  return results;
 }
 
 /**
- * Sweep any supported mechanism across 360 degrees (crank mode) or its full closed circuit (circuit mode).
+ * Generic sweep using a compiled SolvePlan (handles Watt I, sliders, and linear actuators).
+ */
+function sweepCompiledMechanism(
+  mechanism: MechanismConfig,
+  numSamples: number,
+  mode: 'crank' | 'circuit',
+): MechanismSweepResult {
+  const plan = createSolvePlan(mechanism);
+  const topo = getMechanismTopology(mechanism.type);
+  const isActuator = plan.inputKind === 'actuator';
+
+  const thetas = new Float64Array(numSamples);
+  const px = new Float64Array(numSamples);
+  const py = new Float64Array(numSamples);
+  const jointTracks: Record<string, { x: Float64Array; y: Float64Array }> = {};
+  for (const jid of topo.movingJoints) {
+    if (jid === 'P') {
+      jointTracks[jid] = { x: px, y: py };
+    } else {
+      jointTracks[jid] = { x: new Float64Array(numSamples), y: new Float64Array(numSamples) };
+    }
+  }
+
+  const dyadCount = topo.dyadLabels.length;
+  const mu: Float64Array[] = Array.from({ length: dyadCount }, () => new Float64Array(numSamples));
+  const sliderCount = topo.sliderJoints?.length ?? 0;
+  const pressureAngles: Float64Array[] = Array.from(
+    { length: sliderCount },
+    () => new Float64Array(numSamples),
+  );
+  const sliderPositions: Float64Array[] = Array.from(
+    { length: sliderCount },
+    () => new Float64Array(numSamples),
+  );
+  const assembled = new Uint8Array(numSamples);
+  const failedDyad = new Uint8Array(numSamples);
+
+  const defaultBranches: Branch[] =
+    mechanism.type === 'sliderCrank'
+      ? [mechanism.params.branch]
+      : mechanism.type === 'invertedSliderCrank'
+        ? []
+        : mechanism.type === 'fourbar'
+          ? [mechanism.params.branch]
+          : [...mechanism.params.branches];
+
+  const branches: Int8Array[] = defaultBranches.map(() => new Int8Array(numSamples));
+
+  const theta0 =
+    mechanism.type === 'actuatorFourBar' ? 0 : mechanism.params.theta0;
+  const actMin = plan.actuatorBounds?.[0] ?? 10;
+  const actMax = plan.actuatorBounds?.[1] ?? 100;
+  const step = isActuator
+    ? numSamples > 1
+      ? (actMax - actMin) / (numSamples - 1)
+      : 0
+    : TWO_PI / numSamples;
+
+  let allAssembled = true;
+
+  // Pre-build joint coordinate lookup (ground constants vs moving Float64Arrays)
+  const gPos = plan.groundJoints;
+  const steps = plan.steps;
+  const stepCount = steps.length;
+  const movingJoints = topo.movingJoints;
+  const movingCount = movingJoints.length;
+
+  for (let i = 0; i < numSamples; i++) {
+    const q = isActuator ? actMin + i * step : theta0 + i * step;
+    thetas[i] = isActuator ? q : normalizeAngleRad(q);
+    for (let b = 0; b < defaultBranches.length; b++) {
+      branches[b]![i] = defaultBranches[b]!;
+    }
+
+    // Initialize moving tracks to NaN for this sample
+    for (let m = 0; m < movingCount; m++) {
+      const tr = jointTracks[movingJoints[m]!]!;
+      tr.x[i] = NaN;
+      tr.y[i] = NaN;
+    }
+    for (let d = 0; d < dyadCount; d++) mu[d]![i] = NaN;
+    for (let s = 0; s < sliderCount; s++) {
+      pressureAngles[s]![i] = NaN;
+      sliderPositions[s]![i] = NaN;
+    }
+
+    let ok = true;
+    let dyadIdx = 0;
+    let sliderIdx = 0;
+    let failCode = 0;
+
+    for (let sIdx = 0; sIdx < stepCount; sIdx++) {
+      const st = steps[sIdx]!;
+      const outTr = jointTracks[st.out]!;
+
+      if (st.kind === 'crank') {
+        const piv = gPos[st.pivot]!;
+        outTr.x[i] = piv[0] + st.length * Math.cos(q);
+        outTr.y[i] = piv[1] + st.length * Math.sin(q);
+      } else if (st.kind === 'actuator') {
+        const p1 = gPos[st.basePivot]!;
+        const p2 = gPos[st.armPivot]!;
+        const res = solveRRDyad(p1[0], p1[1], p2[0], p2[1], q, st.armLength, st.branch);
+        if (!res.assembled) {
+          ok = false;
+          failCode = dyadIdx === 0 ? 1 : 2;
+          break;
+        }
+        outTr.x[i] = res.x;
+        outTr.y[i] = res.y;
+        if (dyadIdx < dyadCount) mu[dyadIdx]![i] = res.mu;
+        dyadIdx++;
+      } else if (st.kind === 'dyad') {
+        const g1 = gPos[st.j1];
+        const g2 = gPos[st.j2];
+        const p1x = g1 ? g1[0] : jointTracks[st.j1]!.x[i]!;
+        const p1y = g1 ? g1[1] : jointTracks[st.j1]!.y[i]!;
+        const p2x = g2 ? g2[0] : jointTracks[st.j2]!.x[i]!;
+        const p2y = g2 ? g2[1] : jointTracks[st.j2]!.y[i]!;
+        const res = solveRRDyad(p1x, p1y, p2x, p2y, st.L1, st.L2, st.branch);
+        if (!res.assembled) {
+          ok = false;
+          failCode = dyadIdx === 0 ? 1 : 2;
+          break;
+        }
+        outTr.x[i] = res.x;
+        outTr.y[i] = res.y;
+        if (dyadIdx < dyadCount) mu[dyadIdx]![i] = res.mu;
+        dyadIdx++;
+      } else if (st.kind === 'rrp') {
+        const g1 = gPos[st.j1];
+        const p1x = g1 ? g1[0] : jointTracks[st.j1]!.x[i]!;
+        const p1y = g1 ? g1[1] : jointTracks[st.j1]!.y[i]!;
+        const res = solveRRPDyad(
+          p1x,
+          p1y,
+          st.guideOrigin[0],
+          st.guideOrigin[1],
+          st.guideDir[0],
+          st.guideDir[1],
+          st.L1,
+          st.branch,
+        );
+        if (!res.assembled) {
+          ok = false;
+          failCode = dyadIdx === 0 ? 1 : 2;
+          break;
+        }
+        outTr.x[i] = res.x;
+        outTr.y[i] = res.y;
+        if (dyadIdx < dyadCount) mu[dyadIdx]![i] = res.mu;
+        if (sliderIdx < sliderCount) {
+          pressureAngles[sliderIdx]![i] = res.pressureAngle;
+          sliderPositions[sliderIdx]![i] = res.s;
+        }
+        dyadIdx++;
+        sliderIdx++;
+      } else if (st.kind === 'rpr') {
+        const g1 = gPos[st.j1];
+        const g2 = gPos[st.j2];
+        const p1x = g1 ? g1[0] : jointTracks[st.j1]!.x[i]!;
+        const p1y = g1 ? g1[1] : jointTracks[st.j1]!.y[i]!;
+        const p2x = g2 ? g2[0] : jointTracks[st.j2]!.x[i]!;
+        const p2y = g2 ? g2[1] : jointTracks[st.j2]!.y[i]!;
+        const res = solveRPRDyad(p1x, p1y, p2x, p2y, st.offset);
+        if (!res.assembled) {
+          ok = false;
+          failCode = dyadIdx === 0 ? 1 : 2;
+          break;
+        }
+        outTr.x[i] = res.x;
+        outTr.y[i] = res.y;
+        if (dyadIdx < dyadCount) mu[dyadIdx]![i] = res.mu;
+        if (sliderIdx < sliderCount) {
+          pressureAngles[sliderIdx]![i] = res.pressureAngle;
+          sliderPositions[sliderIdx]![i] = res.s;
+        }
+        dyadIdx++;
+        sliderIdx++;
+      } else if (st.kind === 'prr') {
+        const g1 = gPos[st.j1];
+        const gg1 = gPos[st.guideJ1];
+        const gg2 = gPos[st.guideJ2];
+        const p1x = g1 ? g1[0] : jointTracks[st.j1]!.x[i]!;
+        const p1y = g1 ? g1[1] : jointTracks[st.j1]!.y[i]!;
+        const gj1x = gg1 ? gg1[0] : jointTracks[st.guideJ1]!.x[i]!;
+        const gj1y = gg1 ? gg1[1] : jointTracks[st.guideJ1]!.y[i]!;
+        const gj2x = gg2 ? gg2[0] : jointTracks[st.guideJ2]!.x[i]!;
+        const gj2y = gg2 ? gg2[1] : jointTracks[st.guideJ2]!.y[i]!;
+        const res = solvePRRDyad(
+          p1x,
+          p1y,
+          gj1x,
+          gj1y,
+          gj2x,
+          gj2y,
+          st.localOrigin[0],
+          st.localOrigin[1],
+          st.localAngleRad,
+          st.L1,
+          st.branch,
+        );
+        if (!res.assembled) {
+          ok = false;
+          failCode = dyadIdx === 0 ? 1 : 2;
+          break;
+        }
+        outTr.x[i] = res.x;
+        outTr.y[i] = res.y;
+        if (dyadIdx < dyadCount) mu[dyadIdx]![i] = res.mu;
+        if (sliderIdx < sliderCount) {
+          pressureAngles[sliderIdx]![i] = res.pressureAngle;
+          sliderPositions[sliderIdx]![i] = res.s;
+        }
+        dyadIdx++;
+        sliderIdx++;
+      } else {
+        // rigid
+        const g1 = gPos[st.j1];
+        const g2 = gPos[st.j2];
+        const p1x = g1 ? g1[0] : jointTracks[st.j1]!.x[i]!;
+        const p1y = g1 ? g1[1] : jointTracks[st.j1]!.y[i]!;
+        const p2x = g2 ? g2[0] : jointTracks[st.j2]!.x[i]!;
+        const p2y = g2 ? g2[1] : jointTracks[st.j2]!.y[i]!;
+        const dx = p2x - p1x;
+        const dy = p2y - p1y;
+        const len = Math.hypot(dx, dy);
+        if (len <= 1e-12) {
+          outTr.x[i] = p1x;
+          outTr.y[i] = p1y;
+        } else {
+          const invLen = 1 / len;
+          const ex = dx * invLen;
+          const ey = dy * invLen;
+          outTr.x[i] = p1x + st.u * ex - st.v * ey;
+          outTr.y[i] = p1y + st.u * ey + st.v * ex;
+        }
+      }
+    }
+
+    assembled[i] = ok ? 1 : 0;
+    failedDyad[i] = failCode;
+    if (!ok) allAssembled = false;
+  }
+
+  return {
+    type: mechanism.type,
+    inputKind: plan.inputKind,
+    sampleCount: numSamples,
+    mode,
+    thetas,
+    px,
+    py,
+    jointTracks,
+    mu,
+    ...(sliderCount > 0 ? { pressureAngles, sliderPositions } : {}),
+    assembled,
+    failedDyad,
+    branches,
+    isClosedCircuit: !isActuator && allAssembled,
+  };
+}
+
+/**
+ * Sweep any supported mechanism across 360 degrees (crank mode) or its full closed circuit (circuit mode),
+ * or across [minLength, maxLength] for actuator-driven mechanisms.
  */
 export function sweepMechanism(
   mechanism: MechanismConfig,
@@ -749,6 +1251,7 @@ export function sweepMechanism(
     }
     return {
       type: 'fourbar',
+      inputKind: 'rotary',
       sampleCount: sw.sampleCount,
       mode: sw.mode,
       thetas: sw.thetas,
@@ -767,7 +1270,11 @@ export function sweepMechanism(
     };
   }
 
-  // 6-bar sweep (Watt II or Stephenson III)
+  if (mechanism.type !== 'watt2' && mechanism.type !== 'stephenson3') {
+    return sweepCompiledMechanism(mechanism, numSamples, mode);
+  }
+
+  // 6-bar fast-path sweep (Watt II or Stephenson III)
   const isWatt2 = mechanism.type === 'watt2';
   const jMidName = isWatt2 ? 'E' : 'C';
   const jOutName = isWatt2 ? 'F' : 'D';
@@ -856,6 +1363,7 @@ export function sweepMechanism(
 
         return {
           type: mechanism.type,
+          inputKind: 'rotary',
           sampleCount: total,
           mode: 'circuit',
           thetas,
@@ -1053,6 +1561,7 @@ export function sweepMechanism(
 
   return {
     type: mechanism.type,
+    inputKind: 'rotary',
     sampleCount: numSamples,
     mode: 'crank',
     thetas,

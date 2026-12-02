@@ -3,11 +3,12 @@
   import {
     accelUnitLabel,
     exportAnalysisCSV,
+    forceToDisplay,
+    forceUnitLabel,
     getMovingLinksForMechanism,
     mmToDisplay,
     normalizeAngleRad,
     radToDeg,
-    rpmToRadPerSec,
     speedUnitLabel,
     torqueToDisplay,
     torqueUnitLabel,
@@ -26,18 +27,21 @@
     values: Float64Array;
   }
 
-  const SERIES_META: Array<{ id: AnalysisSeriesId; label: string; color: string }> = [
-    { id: 'torqueTotal', label: 'Torque Total', color: '#dc2626' },
-    { id: 'torqueLoad', label: 'T Load', color: '#ea580c' },
-    { id: 'torqueSpring', label: 'T Spring', color: '#0284c7' },
-    { id: 'torqueGravity', label: 'T Gravity', color: '#7c3aed' },
-    { id: 'torqueInertia', label: 'T Inertia', color: '#db2777' },
+  const isActuator = $derived(studio.isActuator);
+  const actBounds = $derived<readonly [number, number]>(studio.actuatorBounds ?? [50, 105]);
+
+  const SERIES_META = $derived<Array<{ id: AnalysisSeriesId; label: string; color: string }>>([
+    { id: 'torqueTotal', label: isActuator ? 'Force Total' : 'Torque Total', color: '#dc2626' },
+    { id: 'torqueLoad', label: isActuator ? 'F Load' : 'T Load', color: '#ea580c' },
+    { id: 'torqueSpring', label: isActuator ? 'F Spring' : 'T Spring', color: '#0284c7' },
+    { id: 'torqueGravity', label: isActuator ? 'F Gravity' : 'T Gravity', color: '#7c3aed' },
+    { id: 'torqueInertia', label: isActuator ? 'F Inertia' : 'T Inertia', color: '#db2777' },
     { id: 'traceSpeed', label: 'Speed |v_P|', color: '#059669' },
     { id: 'traceAccel', label: 'Accel |a_P|', color: '#d97706' },
     { id: 'linkOmega', label: 'Link ω', color: '#2563eb' },
     { id: 'linkAlpha', label: 'Link α', color: '#0891b2' },
     { id: 'mechanicalAdvantage', label: 'Mech Adv', color: '#4f46e5' },
-  ];
+  ]);
 
   let containerEl: HTMLDivElement | undefined = $state();
   let canvasEl: HTMLCanvasElement | undefined = $state();
@@ -54,8 +58,9 @@
     const k = studio.kinetics;
     const u = studio.unit;
     const n = k.sampleCount;
-    const omega = rpmToRadPerSec(studio.rpm);
-    const omegaSq = omega * omega;
+    const rate = k.omegaCrank;
+    const rateSq = rate * rate;
+    const act = isActuator;
     const out: PlottedCurve[] = [];
 
     const scaleArr = (src: Float64Array, fn: (v: number) => number): Float64Array => {
@@ -64,54 +69,57 @@
       return dst;
     };
 
-    const tUnit = torqueUnitLabel(u);
+    const eUnit = act ? forceUnitLabel(u) : torqueUnitLabel(u);
+    const eConv = (v: number) => (act ? forceToDisplay(v, u) : torqueToDisplay(v, u));
+    const ePfx = act ? 'F' : 'T';
+
     if (selected.includes('torqueTotal')) {
       out.push({
         id: 'torqueTotal',
-        label: 'T_total',
-        unit: tUnit,
+        label: `${ePfx}_total`,
+        unit: eUnit,
         color: '#dc2626',
-        values: scaleArr(k.torqueTotal, (v) => torqueToDisplay(v, u)),
+        values: scaleArr(k.torqueTotal, eConv),
       });
     }
     if (selected.includes('torqueLoad')) {
       out.push({
         id: 'torqueLoad',
-        label: 'T_load',
-        unit: tUnit,
+        label: `${ePfx}_load`,
+        unit: eUnit,
         color: '#ea580c',
         dashed: true,
-        values: scaleArr(k.torqueLoad, (v) => torqueToDisplay(v, u)),
+        values: scaleArr(k.torqueLoad, eConv),
       });
     }
     if (selected.includes('torqueSpring')) {
       out.push({
         id: 'torqueSpring',
-        label: 'T_spring',
-        unit: tUnit,
+        label: `${ePfx}_spring`,
+        unit: eUnit,
         color: '#0284c7',
         dashed: true,
-        values: scaleArr(k.torqueSpring, (v) => torqueToDisplay(v, u)),
+        values: scaleArr(k.torqueSpring, eConv),
       });
     }
     if (selected.includes('torqueGravity')) {
       out.push({
         id: 'torqueGravity',
-        label: 'T_grav',
-        unit: tUnit,
+        label: `${ePfx}_grav`,
+        unit: eUnit,
         color: '#7c3aed',
         dashed: true,
-        values: scaleArr(k.torqueGravity, (v) => torqueToDisplay(v, u)),
+        values: scaleArr(k.torqueGravity, eConv),
       });
     }
     if (selected.includes('torqueInertia')) {
       out.push({
         id: 'torqueInertia',
-        label: 'T_inert',
-        unit: tUnit,
+        label: `${ePfx}_inert`,
+        unit: eUnit,
         color: '#db2777',
         dashed: true,
-        values: scaleArr(k.torqueInertia, (v) => torqueToDisplay(v, u)),
+        values: scaleArr(k.torqueInertia, eConv),
       });
     }
     if (selected.includes('traceSpeed')) {
@@ -133,7 +141,9 @@
       });
     }
     if (selected.includes('linkOmega')) {
-      const mls = getMovingLinksForMechanism(studio.mechanism.type).filter((l) => l.id !== 'crank');
+      const mls = getMovingLinksForMechanism(studio.mechanism.type).filter(
+        (l) => act || l.id !== 'crank',
+      );
       const colors = ['#2563eb', '#0d9488', '#7c3aed', '#b45309'];
       mls.forEach((ml, idx) => {
         const tr = kin.linkTracks[ml.id];
@@ -143,12 +153,14 @@
           label: `ω_${ml.id}`,
           unit: 'rad/s',
           color: colors[idx % colors.length]!,
-          values: scaleArr(tr.omega, (v) => v * omega),
+          values: scaleArr(tr.omega, (v) => v * rate),
         });
       });
     }
     if (selected.includes('linkAlpha')) {
-      const mls = getMovingLinksForMechanism(studio.mechanism.type).filter((l) => l.id !== 'crank');
+      const mls = getMovingLinksForMechanism(studio.mechanism.type).filter(
+        (l) => act || l.id !== 'crank',
+      );
       const colors = ['#0891b2', '#059669', '#9333ea', '#c2410c'];
       mls.forEach((ml, idx) => {
         const tr = kin.linkTracks[ml.id];
@@ -158,7 +170,7 @@
           label: `α_${ml.id}`,
           unit: 'rad/s²',
           color: colors[idx % colors.length]!,
-          values: scaleArr(tr.alpha, (v) => v * omegaSq),
+          values: scaleArr(tr.alpha, (v) => v * rateSq),
         });
       });
     }
@@ -184,21 +196,32 @@
     }
   }
 
-  function thetaAtScreenX(sx: number): number {
+  function inputAtScreenX(sx: number): number {
     const plotW = Math.max(10, width - PAD.left - PAD.right);
     const frac = Math.max(0, Math.min(1, (sx - PAD.left) / plotW));
+    if (isActuator) {
+      return actBounds[0] + frac * (actBounds[1] - actBounds[0]);
+    }
     return frac * TWO_PI;
   }
 
-  function nearestSampleIndex(thetaRad: number): number {
+  function xFraction(q: number): number {
+    if (isActuator) {
+      const span = Math.max(1e-6, actBounds[1] - actBounds[0]);
+      return Math.max(0, Math.min(1, (q - actBounds[0]) / span));
+    }
+    return normalizeAngleRad(q) / TWO_PI;
+  }
+
+  function nearestSampleIndex(qVal: number): number {
     const n = studio.sweep.sampleCount;
     if (n === 0) return 0;
-    const norm = normalizeAngleRad(thetaRad);
+    const norm = isActuator ? qVal : normalizeAngleRad(qVal);
     let best = 0;
     let bestDist = Infinity;
     for (let i = 0; i < n; i++) {
       let d = Math.abs(studio.sweep.thetas[i]! - norm);
-      if (d > Math.PI) d = TWO_PI - d;
+      if (!isActuator && d > Math.PI) d = TWO_PI - d;
       if (d < bestDist) {
         bestDist = d;
         best = i;
@@ -213,19 +236,19 @@
     dragging = true;
     studio.playing = false;
     const rect = canvasEl.getBoundingClientRect();
-    const th = thetaAtScreenX(e.clientX - rect.left);
-    studio.setThetaRad(th);
-    hoverIdx = nearestSampleIndex(th);
+    const q = inputAtScreenX(e.clientX - rect.left);
+    studio.setThetaRad(q);
+    hoverIdx = nearestSampleIndex(q);
   }
 
   function handlePointerMove(e: PointerEvent) {
     if (!canvasEl) return;
     const rect = canvasEl.getBoundingClientRect();
     const sx = e.clientX - rect.left;
-    const th = thetaAtScreenX(sx);
-    hoverIdx = nearestSampleIndex(th);
+    const q = inputAtScreenX(sx);
+    hoverIdx = nearestSampleIndex(q);
     if (dragging) {
-      studio.setThetaRad(th);
+      studio.setThetaRad(q);
     }
   }
 
@@ -321,19 +344,38 @@
       globalMax = 1;
     }
 
-    // X gridlines every 60 degrees
+    // X gridlines: stroke positions (mm/in) for actuator, or every 60 deg for rotary
     ctx.strokeStyle = grid;
     ctx.lineWidth = 1;
     ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.fillStyle = txt;
     ctx.textAlign = 'center';
-    for (let deg = 0; deg <= 360; deg += 60) {
-      const x = PAD.left + (deg / 360) * plotW;
-      ctx.beginPath();
-      ctx.moveTo(x, PAD.top);
-      ctx.lineTo(x, PAD.top + plotH);
-      ctx.stroke();
-      ctx.fillText(`${deg}°`, x, PAD.top + plotH + 14);
+    if (isActuator) {
+      const steps = 4;
+      for (let g = 0; g <= steps; g++) {
+        const frac = g / steps;
+        const x = PAD.left + frac * plotW;
+        const valMm = actBounds[0] + frac * (actBounds[1] - actBounds[0]);
+        const disp = mmToDisplay(valMm, studio.unit);
+        ctx.beginPath();
+        ctx.moveTo(x, PAD.top);
+        ctx.lineTo(x, PAD.top + plotH);
+        ctx.stroke();
+        ctx.fillText(
+          `${disp.toFixed(studio.unit === 'in' ? 2 : 0)} ${studio.unit}`,
+          x,
+          PAD.top + plotH + 14,
+        );
+      }
+    } else {
+      for (let deg = 0; deg <= 360; deg += 60) {
+        const x = PAD.left + (deg / 360) * plotW;
+        ctx.beginPath();
+        ctx.moveTo(x, PAD.top);
+        ctx.lineTo(x, PAD.top + plotH);
+        ctx.stroke();
+        ctx.fillText(`${deg}°`, x, PAD.top + plotH + 14);
+      }
     }
 
     // Y gridlines (4 divisions)
@@ -366,17 +408,17 @@
     // Flag unassembled / singular regions
     for (let i = 0; i < n; i++) {
       if (assembled[i] !== 1 || singular[i] === 1) {
-        const x = PAD.left + (normalizeAngleRad(thetas[i]!) / TWO_PI) * plotW;
+        const x = PAD.left + xFraction(thetas[i]!) * plotW;
         ctx.fillStyle =
           singular[i] === 1 ? 'rgba(234, 88, 12, 0.25)' : 'rgba(148, 163, 184, 0.18)';
         ctx.fillRect(x - 1, PAD.top, Math.max(2, plotW / n + 1), plotH);
       }
     }
 
-    // Sort sample indices by normalized theta for clean left-to-right polylines
+    // Sort sample indices by xFraction for clean left-to-right polylines
     const order = new Int32Array(n);
     for (let i = 0; i < n; i++) order[i] = i;
-    order.sort((a, b) => normalizeAngleRad(thetas[a]!) - normalizeAngleRad(thetas[b]!));
+    order.sort((a, b) => xFraction(thetas[a]!) - xFraction(thetas[b]!));
 
     // Plot each curve
     curves.forEach((c, cIdx) => {
@@ -399,7 +441,7 @@
           continue;
         }
         const v = c.id === 'mechanicalAdvantage' ? Math.max(-50, Math.min(50, vRaw)) : vRaw;
-        const x = PAD.left + (normalizeAngleRad(thetas[i]!) / TWO_PI) * plotW;
+        const x = PAD.left + xFraction(thetas[i]!) * plotW;
         const y = PAD.top + plotH - ((v - bnd.min) / span) * plotH;
         if (!started || (prevX >= 0 && x - prevX > plotW * 0.1)) {
           ctx.moveTo(x, y);
@@ -413,8 +455,8 @@
       ctx.restore();
     });
 
-    // Current crank-angle cursor
-    const curX = PAD.left + (normalizeAngleRad(studio.theta) / TWO_PI) * plotW;
+    // Current input cursor
+    const curX = PAD.left + xFraction(studio.theta) * plotW;
     ctx.strokeStyle = cursorCol;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -424,7 +466,7 @@
 
     // Hover cursor (if different)
     if (hoverIdx !== null && hoverIdx < n) {
-      const hx = PAD.left + (normalizeAngleRad(thetas[hoverIdx]!) / TWO_PI) * plotW;
+      const hx = PAD.left + xFraction(thetas[hoverIdx]!) * plotW;
       ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.28)' : 'rgba(15,23,42,0.22)';
       ctx.setLineDash([3, 3]);
       ctx.beginPath();
@@ -497,7 +539,11 @@
   </div>
 
   <div class="plot-readout mono">
-    <span>θ = {radToDeg(studio.sweep.thetas[activeReadoutIdx] ?? studio.theta).toFixed(1)}°</span>
+    {#if isActuator}
+      <span>ℓ = {mmToDisplay(studio.sweep.thetas[activeReadoutIdx] ?? studio.theta, studio.unit).toFixed(studio.unit === 'in' ? 2 : 1)} {studio.unit}</span>
+    {:else}
+      <span>θ = {radToDeg(studio.sweep.thetas[activeReadoutIdx] ?? studio.theta).toFixed(1)}°</span>
+    {/if}
     {#each curves as c (c.id)}
       {@const val = c.values[activeReadoutIdx]}
       <span class="readout-item">

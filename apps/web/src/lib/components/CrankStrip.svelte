@@ -1,14 +1,21 @@
 <script lang="ts">
-  import { degToRad, radToDeg, TWO_PI } from '@linkage-studio/core';
+  import { degToRad, mmToDisplay, radToDeg, TWO_PI } from '@linkage-studio/core';
   import { inverse } from '../state/inverse.svelte.js';
   import { studio } from '../state/studio.svelte.js';
 
+  const isActuator = $derived(studio.isActuator);
+  const actBounds = $derived<readonly [number, number]>(studio.actuatorBounds ?? [50, 105]);
   const thetaDeg = $derived(radToDeg(studio.theta));
+  const strokeDisp = $derived(mmToDisplay(studio.theta, studio.unit));
 
   function handleScrub(e: Event) {
     const val = Number((e.currentTarget as HTMLInputElement).value);
     studio.playing = false;
-    studio.setThetaRad(degToRad(val));
+    if (isActuator) {
+      studio.setStrokeMm(val);
+    } else {
+      studio.setThetaRad(degToRad(val));
+    }
   }
 
   function handleRpmInput(e: Event) {
@@ -20,30 +27,39 @@
 
   const unassembledSegments = $derived.by(() => {
     const segs: Array<{ left: number; width: number; failedDyad: 1 | 2 }> = [];
+    const span = isActuator ? Math.max(1e-6, actBounds[1] - actBounds[0]) : TWO_PI;
+    const base = isActuator ? actBounds[0] : 0;
     for (const r of studio.diagnostics.unassembledRanges) {
-      const s = (r.start / TWO_PI) * 100;
-      const e = (r.end / TWO_PI) * 100;
+      const s = ((r.start - base) / span) * 100;
+      const e = ((r.end - base) / span) * 100;
       if (e <= 100) {
-        segs.push({ left: s, width: Math.max(0.5, e - s), failedDyad: r.failedDyad });
+        segs.push({ left: Math.max(0, s), width: Math.max(0.5, e - s), failedDyad: r.failedDyad });
       } else {
-        segs.push({ left: s, width: 100 - s, failedDyad: r.failedDyad });
-        segs.push({ left: 0, width: e - 100, failedDyad: r.failedDyad });
+        segs.push({ left: Math.max(0, s), width: 100 - s, failedDyad: r.failedDyad });
+        if (!isActuator) {
+          segs.push({ left: 0, width: e - 100, failedDyad: r.failedDyad });
+        }
       }
     }
     return segs;
   });
 
-  const deadPointPercents = $derived(
-    studio.diagnostics.deadPoints.map((dp) => ({
-      pct: (dp.theta / TWO_PI) * 100,
-      deg: radToDeg(dp.theta).toFixed(1),
+  const deadPointPercents = $derived.by(() => {
+    const span = isActuator ? Math.max(1e-6, actBounds[1] - actBounds[0]) : TWO_PI;
+    const base = isActuator ? actBounds[0] : 0;
+    return studio.diagnostics.deadPoints.map((dp) => ({
+      pct: ((dp.theta - base) / span) * 100,
+      deg: isActuator
+        ? `${mmToDisplay(dp.theta, studio.unit).toFixed(1)} ${studio.unit}`
+        : `${radToDeg(dp.theta).toFixed(1)}°`,
       kind: dp.kind,
       loop: dp.dyadIndex + 1,
-    })),
-  );
+    }));
+  });
 
   const timingPinPercents = $derived.by(() => {
     const pins: Array<{ pct: number; deg: number }> = [];
+    if (isActuator) return pins;
     const t = inverse.target;
     if (!t) return pins;
     for (const tm of t.timing ?? []) {
@@ -60,7 +76,7 @@
   });
 </script>
 
-<footer class="crank-strip" aria-label="Crank animation controls">
+<footer class="crank-strip" aria-label={isActuator ? 'Actuator stroke animation controls' : 'Crank animation controls'}>
   <div class="transport">
     <button
       type="button"
@@ -78,37 +94,41 @@
       id="btn-step-back"
       class="btn-icon"
       onclick={() => studio.stepCrankDeg(-1)}
-      title="Step -1° (Left arrow)"
-      aria-label="Step crank minus 1 degree"
+      title={isActuator ? 'Step -1 mm (Left arrow)' : 'Step -1° (Left arrow)'}
+      aria-label={isActuator ? 'Step actuator minus 1 mm' : 'Step crank minus 1 degree'}
     >
-      −1°
+      {isActuator ? '−1' : '−1°'}
     </button>
     <button
       type="button"
       id="btn-step-fwd"
       class="btn-icon"
       onclick={() => studio.stepCrankDeg(1)}
-      title="Step +1° (Right arrow)"
-      aria-label="Step crank plus 1 degree"
+      title={isActuator ? 'Step +1 mm (Right arrow)' : 'Step +1° (Right arrow)'}
+      aria-label={isActuator ? 'Step actuator plus 1 mm' : 'Step crank plus 1 degree'}
     >
-      +1°
+      {isActuator ? '+1' : '+1°'}
     </button>
   </div>
 
   <div class="scrubber-wrap">
     <div class="scrubber-header">
       <span class="angle-readout mono" id="crank-angle-readout">
-        θ = {thetaDeg.toFixed(1)}°
+        {#if isActuator}
+          ℓ = {strokeDisp.toFixed(studio.unit === 'in' ? 3 : 1)} {studio.unit}
+        {:else}
+          θ = {thetaDeg.toFixed(1)}°
+        {/if}
       </span>
       {#if !studio.pose.assembled}
         <span class="badge badge-danger" id="crank-unassembled-badge">
-          {studio.pose.failedDyad === 1 ? 'Loop 2 unassembled at θ' : 'Loop 1 unassembled at θ'}
+          {studio.pose.failedDyad === 1 ? 'Loop 2 unassembled' : 'Loop 1 unassembled'}
         </span>
       {:else if studio.pose.mu.length === 1}
         <span class="mu-readout mono">
           μ = {radToDeg(studio.pose.mu[0]!).toFixed(1)}°
         </span>
-      {:else}
+      {:else if studio.pose.mu.length >= 2}
         <span class="mu-readout mono">
           μ₁ = {radToDeg(studio.pose.mu[0]!).toFixed(1)}° · μ₂ = {radToDeg(studio.pose.mu[1]!).toFixed(1)}°
         </span>
@@ -123,8 +143,8 @@
             class:loop2={seg.failedDyad === 2}
             style="left: {seg.left}%; width: {seg.width}%"
             title={seg.failedDyad === 2
-              ? 'Loop 2 unassembled crank range'
-              : 'Loop 1 unassembled crank range'}
+              ? 'Loop 2 unassembled range'
+              : 'Loop 1 unassembled range'}
           ></div>
         {/each}
         {#each deadPointPercents as dp, idx (idx)}
@@ -132,7 +152,7 @@
             class="track-deadpoint"
             class:loop2={dp.loop === 2}
             style="left: {dp.pct}%"
-            title="Loop {dp.loop} limit ({dp.kind}) at {dp.deg}°"
+            title="Loop {dp.loop} limit ({dp.kind}) at {dp.deg}"
           ></div>
         {/each}
         {#each timingPinPercents as tp, idx (idx)}
@@ -144,17 +164,31 @@
         {/each}
       </div>
 
-      <input
-        id="crank-scrubber"
-        type="range"
-        min="0"
-        max="360"
-        step="0.5"
-        value={thetaDeg}
-        oninput={handleScrub}
-        aria-label="Crank angle in degrees"
-        aria-valuetext={`${thetaDeg.toFixed(1)} degrees`}
-      />
+      {#if isActuator}
+        <input
+          id="crank-scrubber"
+          type="range"
+          min={actBounds[0]}
+          max={actBounds[1]}
+          step="0.5"
+          value={studio.theta}
+          oninput={handleScrub}
+          aria-label="Actuator stroke length"
+          aria-valuetext={`${strokeDisp.toFixed(1)} ${studio.unit}`}
+        />
+      {:else}
+        <input
+          id="crank-scrubber"
+          type="range"
+          min="0"
+          max="360"
+          step="0.5"
+          value={thetaDeg}
+          oninput={handleScrub}
+          aria-label="Crank angle in degrees"
+          aria-valuetext={`${thetaDeg.toFixed(1)} degrees`}
+        />
+      {/if}
     </div>
   </div>
 
@@ -170,7 +204,7 @@
       value={studio.rpm}
       onchange={handleRpmInput}
     />
-    <span class="rpm-unit">rpm</span>
+    <span class="rpm-unit">{isActuator ? 'cpm' : 'rpm'}</span>
   </div>
 </footer>
 

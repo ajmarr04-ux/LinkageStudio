@@ -60,61 +60,164 @@ export interface Notice {
 const MAX_HISTORY = 150;
 const MIN_LINK_MM = 2;
 
+const TYPE_DISPLAY_NAMES: Record<MechanismType, string> = {
+  fourbar: '4-bar',
+  watt1: 'Watt I',
+  watt2: 'Watt II',
+  stephenson3: 'Stephenson III',
+  sliderCrank: 'Slider-Crank',
+  invertedSliderCrank: 'Inverted Slider-Crank',
+  sixbarSlider: '6-Bar Slider',
+  actuatorFourBar: 'Actuator 4-Bar',
+};
+
 function cloneMechanism(m: MechanismConfig): MechanismConfig {
-  if (m.type === 'fourbar') {
-    const p = m.params;
-    return {
-      type: 'fourbar',
-      params: {
-        O2: [p.O2[0], p.O2[1]],
-        O4: [p.O4[0], p.O4[1]],
-        a: p.a,
-        b: p.b,
-        c: p.c,
-        P: [p.P[0], p.P[1]],
-        branch: p.branch,
-        theta0: p.theta0,
-      },
-    };
+  switch (m.type) {
+    case 'fourbar': {
+      const p = m.params;
+      return {
+        type: 'fourbar',
+        params: {
+          O2: [p.O2[0], p.O2[1]],
+          O4: [p.O4[0], p.O4[1]],
+          a: p.a,
+          b: p.b,
+          c: p.c,
+          P: [p.P[0], p.P[1]],
+          branch: p.branch,
+          theta0: p.theta0,
+        },
+      };
+    }
+    case 'watt1': {
+      const p = m.params;
+      return {
+        type: 'watt1',
+        params: {
+          O2: [p.O2[0], p.O2[1]],
+          O4: [p.O4[0], p.O4[1]],
+          a: p.a,
+          b: p.b,
+          c: p.c,
+          C: [p.C[0], p.C[1]],
+          E: [p.E[0], p.E[1]],
+          e: p.e,
+          f: p.f,
+          P: [p.P[0], p.P[1]],
+          branches: [p.branches[0], p.branches[1]],
+          theta0: p.theta0,
+        },
+      };
+    }
+    case 'watt2': {
+      const p = m.params;
+      return {
+        type: 'watt2',
+        params: {
+          O2: [p.O2[0], p.O2[1]],
+          O4: [p.O4[0], p.O4[1]],
+          O6: [p.O6[0], p.O6[1]],
+          a: p.a,
+          b: p.b,
+          c: p.c,
+          E: [p.E[0], p.E[1]],
+          e: p.e,
+          f: p.f,
+          P: [p.P[0], p.P[1]],
+          branches: [p.branches[0], p.branches[1]],
+          theta0: p.theta0,
+        },
+      };
+    }
+    case 'stephenson3': {
+      const p = m.params;
+      return {
+        type: 'stephenson3',
+        params: {
+          O2: [p.O2[0], p.O2[1]],
+          O4: [p.O4[0], p.O4[1]],
+          O6: [p.O6[0], p.O6[1]],
+          a: p.a,
+          b: p.b,
+          c: p.c,
+          C: [p.C[0], p.C[1]],
+          d2: p.d2,
+          f: p.f,
+          P: [p.P[0], p.P[1]],
+          branches: [p.branches[0], p.branches[1]],
+          theta0: p.theta0,
+        },
+      };
+    }
+    case 'sliderCrank': {
+      const p = m.params;
+      return {
+        type: 'sliderCrank',
+        params: {
+          O2: [p.O2[0], p.O2[1]],
+          a: p.a,
+          b: p.b,
+          guideOrigin: [p.guideOrigin[0], p.guideOrigin[1]],
+          guideAngleRad: p.guideAngleRad,
+          P: [p.P[0], p.P[1]],
+          branch: p.branch,
+          theta0: p.theta0,
+        },
+      };
+    }
+    case 'invertedSliderCrank': {
+      const p = m.params;
+      return {
+        type: 'invertedSliderCrank',
+        params: {
+          O2: [p.O2[0], p.O2[1]],
+          O4: [p.O4[0], p.O4[1]],
+          a: p.a,
+          slotLength: p.slotLength,
+          P: [p.P[0], p.P[1]],
+          theta0: p.theta0,
+        },
+      };
+    }
+    case 'sixbarSlider': {
+      const p = m.params;
+      return {
+        type: 'sixbarSlider',
+        params: {
+          O2: [p.O2[0], p.O2[1]],
+          O4: [p.O4[0], p.O4[1]],
+          a: p.a,
+          b: p.b,
+          c: p.c,
+          E: [p.E[0], p.E[1]],
+          e: p.e,
+          guideOrigin: [p.guideOrigin[0], p.guideOrigin[1]],
+          guideAngleRad: p.guideAngleRad,
+          P: [p.P[0], p.P[1]],
+          branches: [p.branches[0], p.branches[1]],
+          theta0: p.theta0,
+        },
+      };
+    }
+    case 'actuatorFourBar': {
+      const p = m.params;
+      return {
+        type: 'actuatorFourBar',
+        params: {
+          O2: [p.O2[0], p.O2[1]],
+          O4: [p.O4[0], p.O4[1]],
+          O6: [p.O6[0], p.O6[1]],
+          a: p.a,
+          b: p.b,
+          c: p.c,
+          P: [p.P[0], p.P[1]],
+          minLength: p.minLength,
+          maxLength: p.maxLength,
+          branches: [p.branches[0], p.branches[1]],
+        },
+      };
+    }
   }
-  if (m.type === 'watt2') {
-    const p = m.params;
-    return {
-      type: 'watt2',
-      params: {
-        O2: [p.O2[0], p.O2[1]],
-        O4: [p.O4[0], p.O4[1]],
-        O6: [p.O6[0], p.O6[1]],
-        a: p.a,
-        b: p.b,
-        c: p.c,
-        E: [p.E[0], p.E[1]],
-        e: p.e,
-        f: p.f,
-        P: [p.P[0], p.P[1]],
-        branches: [p.branches[0], p.branches[1]],
-        theta0: p.theta0,
-      },
-    };
-  }
-  const p = m.params;
-  return {
-    type: 'stephenson3',
-    params: {
-      O2: [p.O2[0], p.O2[1]],
-      O4: [p.O4[0], p.O4[1]],
-      O6: [p.O6[0], p.O6[1]],
-      a: p.a,
-      b: p.b,
-      c: p.c,
-      C: [p.C[0], p.C[1]],
-      d2: p.d2,
-      f: p.f,
-      P: [p.P[0], p.P[1]],
-      branches: [p.branches[0], p.branches[1]],
-      theta0: p.theta0,
-    },
-  };
 }
 
 function mechanismsEqual(a: MechanismConfig, b: MechanismConfig): boolean {
@@ -147,8 +250,9 @@ class StudioStore {
   theme = $state<'light' | 'dark'>('light');
   activeTab = $state<'parameters' | 'diagnostics' | 'analysis'>('parameters');
 
-  // Animation & crank state
+  // Animation & input state (theta in rad for rotary, actuator length in mm for actuator)
   theta = $state<number>(degToRad(40));
+  actuatorDirection = $state<1 | -1>(1);
   playing = $state<boolean>(false);
   rpm = $state<number>(30);
 
@@ -173,6 +277,7 @@ class StudioStore {
   showFootprint = $state<boolean>(true);
   sweepMode = $state<SweepMode>('crank');
   transmissionWarningDeg = $state<number>(40);
+  pressureWarningDeg = $state<number>(30);
 
   // Accessibility / selection / camera sync
   selectedJoint = $state<JointId | null>(null);
@@ -190,6 +295,14 @@ class StudioStore {
   private undoStack = $state<MechanismConfig[]>([]);
   private redoStack = $state<MechanismConfig[]>([]);
   private txStartSnapshot: MechanismConfig | null = null;
+
+  isActuator: boolean = $derived(this.mechanism.type === 'actuatorFourBar');
+
+  actuatorBounds: [number, number] | null = $derived(
+    this.mechanism.type === 'actuatorFourBar'
+      ? [this.mechanism.params.minLength, this.mechanism.params.maxLength]
+      : null,
+  );
 
   // Derived kinematics
   sweep: MechanismSweepResult = $derived(
@@ -214,15 +327,15 @@ class StudioStore {
   diagnostics: MechanismDiagnostics = $derived(
     analyzeMechanism(this.mechanism, this.sweep, {
       transmissionWarningDeg: this.transmissionWarningDeg,
+      pressureWarningDeg: this.pressureWarningDeg,
     }),
   );
 
-  groundLength: number = $derived(
-    Math.hypot(
-      this.mechanism.params.O4[0] - this.mechanism.params.O2[0],
-      this.mechanism.params.O4[1] - this.mechanism.params.O2[1],
-    ),
-  );
+  groundLength: number = $derived.by(() => {
+    const m = this.mechanism;
+    if (m.type === 'sliderCrank') return 0;
+    return Math.hypot(m.params.O4[0] - m.params.O2[0], m.params.O4[1] - m.params.O2[1]);
+  });
 
   canUndo: boolean = $derived(this.undoStack.length > 0);
   canRedo: boolean = $derived(this.redoStack.length > 0);
@@ -258,14 +371,32 @@ class StudioStore {
 
   private clampLinkLengths(m: MechanismConfig): void {
     m.params.a = Math.max(MIN_LINK_MM, m.params.a);
-    m.params.b = Math.max(MIN_LINK_MM, m.params.b);
-    m.params.c = Math.max(MIN_LINK_MM, m.params.c);
-    if (m.type === 'watt2') {
+    if (m.type === 'fourbar') {
+      m.params.b = Math.max(MIN_LINK_MM, m.params.b);
+      m.params.c = Math.max(MIN_LINK_MM, m.params.c);
+    } else if (m.type === 'watt1' || m.type === 'watt2') {
+      m.params.b = Math.max(MIN_LINK_MM, m.params.b);
+      m.params.c = Math.max(MIN_LINK_MM, m.params.c);
       m.params.e = Math.max(MIN_LINK_MM, m.params.e);
       m.params.f = Math.max(MIN_LINK_MM, m.params.f);
     } else if (m.type === 'stephenson3') {
+      m.params.b = Math.max(MIN_LINK_MM, m.params.b);
+      m.params.c = Math.max(MIN_LINK_MM, m.params.c);
       m.params.d2 = Math.max(MIN_LINK_MM, m.params.d2);
       m.params.f = Math.max(MIN_LINK_MM, m.params.f);
+    } else if (m.type === 'sliderCrank') {
+      m.params.b = Math.max(MIN_LINK_MM, m.params.b);
+    } else if (m.type === 'invertedSliderCrank') {
+      m.params.slotLength = Math.max(MIN_LINK_MM, m.params.slotLength);
+    } else if (m.type === 'sixbarSlider') {
+      m.params.b = Math.max(MIN_LINK_MM, m.params.b);
+      m.params.c = Math.max(MIN_LINK_MM, m.params.c);
+      m.params.e = Math.max(MIN_LINK_MM, m.params.e);
+    } else if (m.type === 'actuatorFourBar') {
+      m.params.b = Math.max(MIN_LINK_MM, m.params.b);
+      m.params.c = Math.max(MIN_LINK_MM, m.params.c);
+      m.params.minLength = Math.max(MIN_LINK_MM, m.params.minLength);
+      m.params.maxLength = Math.max(m.params.minLength + 1, m.params.maxLength);
     }
   }
 
@@ -282,9 +413,33 @@ class StudioStore {
     }
     this.mechanism = next;
     this.presetId = null;
+    if (next.type === 'actuatorFourBar') {
+      this.theta = Math.max(next.params.minLength, Math.min(next.params.maxLength, this.theta));
+    }
   }
 
   private ensureAssembledAngle(): void {
+    if (this.mechanism.type === 'actuatorFourBar') {
+      const { minLength, maxLength } = this.mechanism.params;
+      if (this.theta < minLength || this.theta > maxLength) {
+        this.theta = 0.5 * (minLength + maxLength);
+      }
+      const testPose = solveMechanismPose(this.mechanism, this.theta);
+      if (!testPose.assembled) {
+        const sw = sweepMechanism(this.mechanism, { numSamples: 180, mode: 'crank' });
+        for (let i = 0; i < sw.sampleCount; i++) {
+          if (sw.assembled[i] === 1) {
+            this.theta = sw.thetas[i]!;
+            break;
+          }
+        }
+      }
+      return;
+    }
+
+    if (this.theta > Math.PI * 2 || this.theta < 0) {
+      this.theta = degToRad(40);
+    }
     const testPose = solveMechanismPose(this.mechanism, this.theta);
     if (!testPose.assembled) {
       const sw = sweepMechanism(this.mechanism, { numSamples: 360, mode: 'crank' });
@@ -340,8 +495,7 @@ class StudioStore {
     this.mode = 'forward';
     this.ensureAssembledAngle();
     this.requestFitView();
-    const label =
-      mech.type === 'fourbar' ? '4-bar' : mech.type === 'watt2' ? 'Watt II' : 'Stephenson III';
+    const label = TYPE_DISPLAY_NAMES[mech.type];
     this.showNotice(`Loaded synthesized ${label} into Forward mode`, 'success');
   }
 
@@ -405,6 +559,7 @@ class StudioStore {
     this.undoStack = this.undoStack.slice(0, -1);
     this.mechanism = cloneMechanism(prev);
     this.presetId = null;
+    this.ensureAssembledAngle();
   }
 
   redo(): void {
@@ -415,6 +570,7 @@ class StudioStore {
     this.redoStack = this.redoStack.slice(0, -1);
     this.mechanism = cloneMechanism(next);
     this.presetId = null;
+    this.ensureAssembledAngle();
   }
 
   toggleLock(key: LockKey): void {
@@ -423,21 +579,56 @@ class StudioStore {
 
   setBranch(dyadIndex: 0 | 1, val: Branch): void {
     this.updateMechanism((m) => {
-      if (m.type === 'fourbar') {
+      if (m.type === 'fourbar' || m.type === 'sliderCrank') {
         if (dyadIndex === 0) m.params.branch = val;
-      } else {
+      } else if (m.type !== 'invertedSliderCrank') {
         m.params.branches[dyadIndex] = val;
       }
     });
   }
 
   setThetaRad(rad: number): void {
+    if (this.mechanism.type === 'actuatorFourBar') {
+      this.setStrokeMm(rad);
+      return;
+    }
     this.theta = normalizeAngleRad(rad);
+  }
+
+  setStrokeMm(mm: number): void {
+    if (this.mechanism.type === 'actuatorFourBar') {
+      const { minLength, maxLength } = this.mechanism.params;
+      this.theta = Math.max(minLength, Math.min(maxLength, mm));
+    }
   }
 
   stepCrankDeg(deltaDeg: number): void {
     this.playing = false;
+    if (this.mechanism.type === 'actuatorFourBar') {
+      this.setStrokeMm(this.theta + deltaDeg);
+      return;
+    }
     this.theta = normalizeAngleRad(this.theta + degToRad(deltaDeg));
+  }
+
+  advancePlayback(dtSec: number): void {
+    if (this.mechanism.type === 'actuatorFourBar') {
+      const { minLength, maxLength } = this.mechanism.params;
+      const stroke = Math.max(1, maxLength - minLength);
+      const speedMmS = (Math.abs(this.rpm) / 60) * 2 * stroke;
+      let next = this.theta + this.actuatorDirection * speedMmS * dtSec;
+      if (next >= maxLength) {
+        next = maxLength;
+        this.actuatorDirection = -1;
+      } else if (next <= minLength) {
+        next = minLength;
+        this.actuatorDirection = 1;
+      }
+      this.theta = next;
+      return;
+    }
+    const omega = (this.rpm * Math.PI * 2) / 60;
+    this.theta = normalizeAngleRad(this.theta + omega * dtSec);
   }
 
   togglePlay(): void {
@@ -480,7 +671,7 @@ class StudioStore {
   }
 
   /**
-   * FR-1: Drag any joint or trace point on the canvas (4-bar, Watt II, Stephenson III).
+   * FR-1: Drag any joint or trace point on the canvas across all supported mechanisms.
    */
   dragJointTo(joint: JointId, worldX: number, worldY: number): void {
     const x = this.snapCoord(worldX);
@@ -497,22 +688,34 @@ class StudioStore {
     }
 
     if (joint === 'O4') {
-      if (this.locks.O4) return;
+      if (m.type === 'sliderCrank' || this.locks.O4) return;
       this.updateMechanism((d) => {
-        d.params.O4 = [x, y];
+        if (d.type !== 'sliderCrank') d.params.O4 = [x, y];
       });
       return;
     }
 
     if (joint === 'O6') {
-      if (m.type === 'fourbar' || this.locks.O6) return;
+      if (
+        (m.type !== 'watt2' && m.type !== 'stephenson3' && m.type !== 'actuatorFourBar') ||
+        this.locks.O6
+      ) {
+        return;
+      }
       this.updateMechanism((d) => {
-        if (d.type !== 'fourbar') d.params.O6 = [x, y];
+        if (d.type === 'watt2' || d.type === 'stephenson3' || d.type === 'actuatorFourBar') {
+          d.params.O6 = [x, y];
+        }
       });
       return;
     }
 
     if (joint === 'A') {
+      if (m.type === 'actuatorFourBar') {
+        const len = Math.hypot(x - m.params.O2[0], y - m.params.O2[1]);
+        this.setStrokeMm(len);
+        return;
+      }
       const dx = x - m.params.O2[0];
       const dy = y - m.params.O2[1];
       const dist = Math.hypot(dx, dy);
@@ -528,7 +731,12 @@ class StudioStore {
         const bPt = curPose.joints['B'];
         this.updateMechanism((d) => {
           d.params.a = newA;
-          if (bPt && Number.isFinite(bPt[0]) && !this.locks.b) {
+          if (
+            d.type !== 'invertedSliderCrank' &&
+            bPt &&
+            Number.isFinite(bPt[0]) &&
+            !this.locks.b
+          ) {
             d.params.b = this.snapLen(Math.hypot(bPt[0] - newAx, bPt[1] - newAy));
           }
         });
@@ -537,6 +745,22 @@ class StudioStore {
     }
 
     if (joint === 'B') {
+      if (m.type === 'sliderCrank') {
+        // Dragging slider B moves the guide line origin perpendicularly
+        this.updateMechanism((d) => {
+          if (d.type === 'sliderCrank') {
+            d.params.guideOrigin = [x, y];
+          }
+        });
+        return;
+      }
+      if (m.type === 'invertedSliderCrank') {
+        const len = this.snapLen(Math.hypot(x - m.params.O4[0], y - m.params.O4[1]));
+        this.updateMechanism((d) => {
+          if (d.type === 'invertedSliderCrank') d.params.slotLength = len;
+        });
+        return;
+      }
       const aPt = curPose.joints['A'];
       const bPt = curPose.joints['B'];
       if (!aPt || !bPt || !Number.isFinite(bPt[0])) return;
@@ -544,8 +768,9 @@ class StudioStore {
 
       const ax = aPt[0];
       const ay = aPt[1];
-      const o4x = m.params.O4[0];
-      const o4y = m.params.O4[1];
+      const rPivot = m.type === 'actuatorFourBar' ? m.params.O6 : m.params.O4;
+      const o4x = rPivot[0];
+      const o4y = rPivot[1];
 
       let targetX = x;
       let targetY = y;
@@ -567,16 +792,18 @@ class StudioStore {
       const branch: Branch = cross >= 0 ? 1 : -1;
 
       this.updateMechanism((d) => {
+        if (d.type === 'sliderCrank' || d.type === 'invertedSliderCrank') return;
         d.params.b = newB;
         d.params.c = newC;
         if (d.type === 'fourbar') d.params.branch = branch;
+        else if (d.type === 'actuatorFourBar') d.params.branches[1] = branch;
         else d.params.branches[0] = branch;
       });
       return;
     }
 
-    // Watt II ternary rocker point E (on O4->B)
-    if (joint === 'E' && m.type === 'watt2') {
+    // Ternary rocker point E (on O4->B for Watt I, Watt II, 6-bar slider)
+    if (joint === 'E' && (m.type === 'watt2' || m.type === 'watt1' || m.type === 'sixbarSlider')) {
       if (this.locks.E) return;
       const o4 = curPose.joints['O4'];
       const b = curPose.joints['B'];
@@ -584,13 +811,15 @@ class StudioStore {
       const local = this.projectLocal(o4, b, x, y);
       if (!local) return;
       this.updateMechanism((d) => {
-        if (d.type === 'watt2') d.params.E = local;
+        if (d.type === 'watt2' || d.type === 'watt1' || d.type === 'sixbarSlider') {
+          d.params.E = local;
+        }
       });
       return;
     }
 
-    // Stephenson III coupler drive point C (on A->B)
-    if (joint === 'C' && m.type === 'stephenson3') {
+    // Coupler drive point C (on A->B for Stephenson III and Watt I)
+    if (joint === 'C' && (m.type === 'stephenson3' || m.type === 'watt1')) {
       if (this.locks.C) return;
       const a = curPose.joints['A'];
       const b = curPose.joints['B'];
@@ -598,23 +827,34 @@ class StudioStore {
       const local = this.projectLocal(a, b, x, y);
       if (!local) return;
       this.updateMechanism((d) => {
-        if (d.type === 'stephenson3') d.params.C = local;
+        if (d.type === 'stephenson3' || d.type === 'watt1') d.params.C = local;
       });
       return;
     }
 
-    // Loop 2 dyad output joint: F (Watt II) or D (Stephenson III)
-    if ((joint === 'F' && m.type === 'watt2') || (joint === 'D' && m.type === 'stephenson3')) {
-      const isWatt2 = m.type === 'watt2';
-      const len1Locked = isWatt2 ? this.locks.e : this.locks.d2;
+    // 6-bar slider block F
+    if (joint === 'F' && m.type === 'sixbarSlider') {
+      this.updateMechanism((d) => {
+        if (d.type === 'sixbarSlider') d.params.guideOrigin = [x, y];
+      });
+      return;
+    }
+
+    // Loop 2 dyad output joint: F (Watt I / Watt II) or D (Stephenson III)
+    if (
+      (joint === 'F' && (m.type === 'watt2' || m.type === 'watt1')) ||
+      (joint === 'D' && m.type === 'stephenson3')
+    ) {
+      const isSteph = m.type === 'stephenson3';
+      const len1Locked = isSteph ? this.locks.d2 : this.locks.e;
       const len2Locked = this.locks.f;
       if (len1Locked && len2Locked) return;
 
-      const drvPt = curPose.joints[isWatt2 ? 'E' : 'C'];
-      const o6Pt = curPose.joints['O6'];
-      if (!drvPt || !o6Pt || !Number.isFinite(drvPt[0])) return;
+      const drvPt = curPose.joints[m.type === 'watt2' ? 'E' : 'C'];
+      const piv2Pt = curPose.joints[m.type === 'watt1' ? 'E' : 'O6'];
+      if (!drvPt || !piv2Pt || !Number.isFinite(drvPt[0]) || !Number.isFinite(piv2Pt[0])) return;
 
-      const curL1 = isWatt2 ? m.params.e : m.params.d2;
+      const curL1 = isSteph ? m.params.d2 : m.params.e;
       const curL2 = m.params.f;
 
       let targetX = x;
@@ -624,9 +864,9 @@ class StudioStore {
         targetX = drvPt[0] + curL1 * Math.cos(ang);
         targetY = drvPt[1] + curL1 * Math.sin(ang);
       } else if (len2Locked && !len1Locked) {
-        const ang = Math.atan2(y - o6Pt[1], x - o6Pt[0]);
-        targetX = o6Pt[0] + curL2 * Math.cos(ang);
-        targetY = o6Pt[1] + curL2 * Math.sin(ang);
+        const ang = Math.atan2(y - piv2Pt[1], x - piv2Pt[0]);
+        targetX = piv2Pt[0] + curL2 * Math.cos(ang);
+        targetY = piv2Pt[1] + curL2 * Math.sin(ang);
       }
 
       const newL1 = len1Locked
@@ -634,13 +874,14 @@ class StudioStore {
         : this.snapLen(Math.hypot(targetX - drvPt[0], targetY - drvPt[1]));
       const newL2 = len2Locked
         ? curL2
-        : this.snapLen(Math.hypot(targetX - o6Pt[0], targetY - o6Pt[1]));
+        : this.snapLen(Math.hypot(targetX - piv2Pt[0], targetY - piv2Pt[1]));
       const cross =
-        (o6Pt[0] - drvPt[0]) * (targetY - drvPt[1]) - (o6Pt[1] - drvPt[1]) * (targetX - drvPt[0]);
+        (piv2Pt[0] - drvPt[0]) * (targetY - drvPt[1]) -
+        (piv2Pt[1] - drvPt[1]) * (targetX - drvPt[0]);
       const branch2: Branch = cross >= 0 ? 1 : -1;
 
       this.updateMechanism((d) => {
-        if (d.type === 'watt2') {
+        if (d.type === 'watt2' || d.type === 'watt1') {
           d.params.e = newL1;
           d.params.f = newL2;
           d.params.branches[1] = branch2;
@@ -653,11 +894,19 @@ class StudioStore {
       return;
     }
 
-    // Trace point P (on A->B for 4-bar, E->F for Watt II, C->D for Stephenson III)
+    // Trace point P
     if (joint === 'P') {
       if (this.locks.P || !curPose.assembled) return;
-      const [f1, f2] =
-        m.type === 'fourbar' ? ['A', 'B'] : m.type === 'watt2' ? ['E', 'F'] : ['C', 'D'];
+      const [f1, f2]: [string, string] =
+        m.type === 'fourbar' || m.type === 'sliderCrank' || m.type === 'actuatorFourBar'
+          ? ['A', 'B']
+          : m.type === 'watt2' || m.type === 'sixbarSlider'
+            ? ['E', 'F']
+            : m.type === 'watt1'
+              ? ['C', 'F']
+              : m.type === 'invertedSliderCrank'
+                ? ['O4', 'B']
+                : ['C', 'D'];
       const p1 = curPose.joints[f1];
       const p2 = curPose.joints[f2];
       if (!p1 || !p2 || !Number.isFinite(p1[0]) || !Number.isFinite(p2[0])) return;

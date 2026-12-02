@@ -36,6 +36,7 @@ import {
   type SynthesisCandidate,
   type SynthesisConstraints,
 } from '@linkage-studio/synth';
+import { synthWorkerUrl } from 'virtual:synth-worker-url';
 
 export type InverseTab = 'target' | 'constraints' | 'run' | 'results';
 export type CanvasTargetTool =
@@ -129,8 +130,13 @@ class InverseStore {
 
   atlasStatuses = $state<Record<MechanismType, AtlasStatusState>>({
     fourbar: { state: 'idle', count: 0 },
+    watt1: { state: 'idle', count: 0 },
     watt2: { state: 'idle', count: 0 },
     stephenson3: { state: 'idle', count: 0 },
+    sliderCrank: { state: 'idle', count: 0 },
+    invertedSliderCrank: { state: 'idle', count: 0 },
+    sixbarSlider: { state: 'idle', count: 0 },
+    actuatorFourBar: { state: 'idle', count: 0 },
   });
 
   private pool: SynthesisWorkerPool | null = null;
@@ -193,7 +199,9 @@ class InverseStore {
 
   private getPool(): SynthesisWorkerPool {
     if (!this.pool) {
-      this.pool = new SynthesisWorkerPool();
+      this.pool = new SynthesisWorkerPool(
+        () => new Worker(synthWorkerUrl, { type: 'module' }),
+      );
     }
     return this.pool;
   }

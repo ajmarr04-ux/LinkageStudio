@@ -70,6 +70,105 @@
       <text x="160" y="41" class="dim">e</text>
       <text x="207" y="48" class="dim">f</text>
     </svg>
+  {:else if type === 'watt1'}
+    <svg viewBox="0 0 240 86" width="100%" height="78" role="img" aria-label="Watt I 6-bar schematic">
+      <line x1="28" y1="68" x2="118" y2="68" stroke="var(--text-muted)" stroke-dasharray="4 3" stroke-width="1.3" />
+      <polygon points="48,30 106,30 82,12" fill="var(--accent-soft)" stroke="var(--text-secondary)" stroke-width="1.3" />
+      <polygon points="118,68 106,30 144,48" fill="rgba(15,118,110,0.14)" stroke="#0f766e" stroke-width="1.3" />
+      <polygon points="82,12 186,26 144,8" fill="rgba(109,40,217,0.12)" stroke="#6d28d9" stroke-width="1.3" />
+      <line x1="28" y1="68" x2="48" y2="30" stroke="var(--accent)" stroke-width="2.3" stroke-linecap="round" />
+      <line x1="48" y1="30" x2="106" y2="30" stroke="var(--text-primary)" stroke-width="2.1" stroke-linecap="round" />
+      <line x1="118" y1="68" x2="106" y2="30" stroke="#0f766e" stroke-width="2.3" stroke-linecap="round" />
+      <line x1="82" y1="12" x2="186" y2="26" stroke="#6d28d9" stroke-width="2.1" stroke-linecap="round" />
+      <line x1="144" y1="48" x2="186" y2="26" stroke="#b45309" stroke-width="2.3" stroke-linecap="round" />
+      {#each [[28, 68], [118, 68], [48, 30], [106, 30], [82, 12], [144, 48], [186, 26]] as [cx, cy], i (i)}
+        <circle {cx} {cy} r="3.2" fill="var(--bg-surface)" stroke="var(--text-primary)" stroke-width="1.4" />
+      {/each}
+      <circle cx="144" cy="8" r="3.4" fill="var(--curve-color)" />
+      <text x="20" y="81" class="lbl">O₂</text>
+      <text x="112" y="81" class="lbl">O₄</text>
+      <text x="38" y="25" class="lbl">A</text>
+      <text x="109" y="26" class="lbl">B</text>
+      <text x="74" y="10" class="lbl">C</text>
+      <text x="148" y="55" class="lbl">E</text>
+      <text x="192" y="26" class="lbl">F</text>
+      <text x="150" y="10" class="lbl trace">P</text>
+    </svg>
+  {:else if type === 'sliderCrank'}
+    <svg viewBox="0 0 220 82" width="100%" height="74" role="img" aria-label="Slider-crank schematic">
+      <line x1="20" y1="54" x2="200" y2="54" stroke="var(--text-muted)" stroke-dasharray="5 3" stroke-width="1.4" />
+      <polygon points="62,24 156,54 114,18" fill="var(--accent-soft)" stroke="var(--text-secondary)" stroke-width="1.2" />
+      <line x1="36" y1="54" x2="62" y2="24" stroke="var(--accent)" stroke-width="2.4" stroke-linecap="round" />
+      <line x1="62" y1="24" x2="156" y2="54" stroke="var(--text-primary)" stroke-width="2.2" stroke-linecap="round" />
+      <rect x="144" y="45" width="24" height="18" rx="2" fill="var(--bg-surface)" stroke="#0f766e" stroke-width="2" />
+      <circle cx="36" cy="54" r="3.5" fill="var(--bg-surface)" stroke="var(--text-primary)" stroke-width="1.5" />
+      <circle cx="62" cy="24" r="3.5" fill="var(--bg-surface)" stroke="var(--text-primary)" stroke-width="1.5" />
+      <circle cx="156" cy="54" r="3.2" fill="var(--bg-surface)" stroke="var(--text-primary)" stroke-width="1.5" />
+      <circle cx="114" cy="18" r="3.5" fill="var(--curve-color)" />
+      <text x="28" y="70" class="lbl">O₂</text>
+      <text x="54" y="18" class="lbl">A</text>
+      <text x="152" y="74" class="lbl">B (P-joint)</text>
+      <text x="120" y="18" class="lbl trace">P</text>
+    </svg>
+  {:else if type === 'invertedSliderCrank'}
+    <svg viewBox="0 0 220 82" width="100%" height="74" role="img" aria-label="Inverted slider-crank schematic">
+      <line x1="60" y1="68" x2="60" y2="42" stroke="var(--text-muted)" stroke-dasharray="4 3" stroke-width="1.3" />
+      <line x1="60" y1="42" x2="108" y2="26" stroke="var(--accent)" stroke-width="2.4" stroke-linecap="round" />
+      <line x1="60" y1="68" x2="164" y2="16" stroke="#0f766e" stroke-width="2.6" stroke-linecap="round" />
+      <rect x="100" y="20" width="16" height="12" rx="2" transform="rotate(-26 108 26)" fill="var(--bg-surface)" stroke="#0f766e" stroke-width="1.8" />
+      <circle cx="60" cy="42" r="3.4" fill="var(--bg-surface)" stroke="var(--text-primary)" stroke-width="1.5" />
+      <circle cx="60" cy="68" r="3.4" fill="var(--bg-surface)" stroke="var(--text-primary)" stroke-width="1.5" />
+      <circle cx="108" cy="26" r="3.2" fill="var(--bg-surface)" stroke="var(--text-primary)" stroke-width="1.4" />
+      <circle cx="164" cy="16" r="3.5" fill="var(--curve-color)" />
+      <text x="40" y="45" class="lbl">O₂</text>
+      <text x="40" y="72" class="lbl">O₄</text>
+      <text x="112" y="42" class="lbl">A</text>
+      <text x="170" y="18" class="lbl trace">B/P</text>
+    </svg>
+  {:else if type === 'sixbarSlider'}
+    <svg viewBox="0 0 240 86" width="100%" height="78" role="img" aria-label="6-bar slider schematic">
+      <line x1="22" y1="68" x2="108" y2="68" stroke="var(--text-muted)" stroke-dasharray="4 3" stroke-width="1.3" />
+      <line x1="196" y1="10" x2="196" y2="78" stroke="var(--text-muted)" stroke-dasharray="5 3" stroke-width="1.4" />
+      <polygon points="108,68 92,26 136,42" fill="rgba(15,118,110,0.14)" stroke="#0f766e" stroke-width="1.3" />
+      <line x1="22" y1="68" x2="40" y2="30" stroke="var(--accent)" stroke-width="2.3" stroke-linecap="round" />
+      <line x1="40" y1="30" x2="92" y2="26" stroke="var(--text-primary)" stroke-width="2.1" stroke-linecap="round" />
+      <line x1="108" y1="68" x2="92" y2="26" stroke="#0f766e" stroke-width="2.3" stroke-linecap="round" />
+      <line x1="136" y1="42" x2="196" y2="32" stroke="#6d28d9" stroke-width="2.1" stroke-linecap="round" />
+      <rect x="187" y="20" width="18" height="24" rx="2" fill="var(--bg-surface)" stroke="#b45309" stroke-width="1.9" />
+      {#each [[22, 68], [108, 68], [40, 30], [92, 26], [136, 42]] as [cx, cy], i (i)}
+        <circle {cx} {cy} r="3.2" fill="var(--bg-surface)" stroke="var(--text-primary)" stroke-width="1.4" />
+      {/each}
+      <circle cx="196" cy="32" r="3.4" fill="var(--curve-color)" />
+      <text x="15" y="81" class="lbl">O₂</text>
+      <text x="102" y="81" class="lbl">O₄</text>
+      <text x="31" y="24" class="lbl">A</text>
+      <text x="89" y="19" class="lbl">B</text>
+      <text x="132" y="55" class="lbl">E</text>
+      <text x="208" y="35" class="lbl trace">F/P</text>
+    </svg>
+  {:else if type === 'actuatorFourBar'}
+    <svg viewBox="0 0 240 86" width="100%" height="78" role="img" aria-label="Actuator-driven 4-bar schematic">
+      <line x1="24" y1="68" x2="210" y2="68" stroke="var(--text-muted)" stroke-dasharray="4 3" stroke-width="1.3" />
+      <polygon points="94,26 176,24 138,10" fill="var(--accent-soft)" stroke="var(--text-secondary)" stroke-width="1.3" />
+      <!-- Actuator barrel + rod -->
+      <line x1="24" y1="68" x2="62" y2="45" stroke="#b45309" stroke-width="5.5" stroke-linecap="butt" />
+      <line x1="60" y1="46" x2="94" y2="26" stroke="#d97706" stroke-width="2.4" stroke-linecap="round" />
+      <!-- Driven 4-bar -->
+      <line x1="108" y1="68" x2="94" y2="26" stroke="var(--accent)" stroke-width="2.3" stroke-linecap="round" />
+      <line x1="94" y1="26" x2="176" y2="24" stroke="var(--text-primary)" stroke-width="2.1" stroke-linecap="round" />
+      <line x1="204" y1="68" x2="176" y2="24" stroke="#0f766e" stroke-width="2.3" stroke-linecap="round" />
+      {#each [[24, 68], [108, 68], [204, 68], [94, 26], [176, 24]] as [cx, cy], i (i)}
+        <circle {cx} {cy} r="3.2" fill="var(--bg-surface)" stroke="var(--text-primary)" stroke-width="1.4" />
+      {/each}
+      <circle cx="138" cy="10" r="3.4" fill="var(--curve-color)" />
+      <text x="16" y="81" class="lbl">O₂</text>
+      <text x="102" y="81" class="lbl">O₄</text>
+      <text x="198" y="81" class="lbl">O₆</text>
+      <text x="86" y="21" class="lbl">A</text>
+      <text x="180" y="22" class="lbl">B</text>
+      <text x="144" y="12" class="lbl trace">P</text>
+      <text x="48" y="42" class="dim">ℓ</text>
+    </svg>
   {:else}
     <svg viewBox="0 0 240 86" width="100%" height="78" role="img" aria-label="Stephenson III 6-bar schematic">
       <!-- Ground O2-O4-O6 -->

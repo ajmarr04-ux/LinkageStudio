@@ -5,6 +5,7 @@ import {
   type TargetPath,
   type TargetPlacement,
 } from './target.js';
+import { sweepMechanism } from './solver.js';
 import type {
   Bounds2D,
   Branch,
@@ -12,6 +13,7 @@ import type {
   FourBarParams,
   MechanismConfig,
   Stephenson3Params,
+  Vec2,
   Watt2Params,
 } from './types.js';
 import { degToRad, normalizeAngleRad, TWO_PI } from './units.js';
@@ -630,13 +632,110 @@ export function transformMechanism(
   tx: number,
   ty: number,
 ): MechanismConfig {
-  if (mech.type === 'fourbar') {
-    return { type: 'fourbar', params: transformFourBar(mech.params, scale, rotRad, tx, ty) };
+  const c = Math.cos(rotRad);
+  const s = Math.sin(rotRad);
+  const xfPt = (pt: Vec2): Vec2 => [
+    scale * (c * pt[0] - s * pt[1]) + tx,
+    scale * (s * pt[0] + c * pt[1]) + ty,
+  ];
+  const xfVec = (v: Vec2): Vec2 => [scale * v[0], scale * v[1]];
+
+  switch (mech.type) {
+    case 'fourbar':
+      return { type: 'fourbar', params: transformFourBar(mech.params, scale, rotRad, tx, ty) };
+    case 'watt2':
+      return { type: 'watt2', params: transformWatt2(mech.params, scale, rotRad, tx, ty) };
+    case 'stephenson3':
+      return { type: 'stephenson3', params: transformStephenson3(mech.params, scale, rotRad, tx, ty) };
+    case 'watt1': {
+      const p = mech.params;
+      return {
+        type: 'watt1',
+        params: {
+          O2: xfPt(p.O2),
+          O4: xfPt(p.O4),
+          a: p.a * scale,
+          b: p.b * scale,
+          c: p.c * scale,
+          C: xfVec(p.C),
+          E: xfVec(p.E),
+          e: p.e * scale,
+          f: p.f * scale,
+          P: xfVec(p.P),
+          branches: [p.branches[0], p.branches[1]],
+          theta0: normalizeAngleRad(p.theta0 + rotRad),
+        },
+      };
+    }
+    case 'sliderCrank': {
+      const p = mech.params;
+      return {
+        type: 'sliderCrank',
+        params: {
+          O2: xfPt(p.O2),
+          a: p.a * scale,
+          b: p.b * scale,
+          guideOrigin: xfPt(p.guideOrigin),
+          guideAngleRad: normalizeAngleRad(p.guideAngleRad + rotRad),
+          P: xfVec(p.P),
+          branch: p.branch,
+          theta0: normalizeAngleRad(p.theta0 + rotRad),
+        },
+      };
+    }
+    case 'invertedSliderCrank': {
+      const p = mech.params;
+      return {
+        type: 'invertedSliderCrank',
+        params: {
+          O2: xfPt(p.O2),
+          O4: xfPt(p.O4),
+          a: p.a * scale,
+          slotLength: p.slotLength * scale,
+          P: xfVec(p.P),
+          theta0: normalizeAngleRad(p.theta0 + rotRad),
+        },
+      };
+    }
+    case 'sixbarSlider': {
+      const p = mech.params;
+      return {
+        type: 'sixbarSlider',
+        params: {
+          O2: xfPt(p.O2),
+          O4: xfPt(p.O4),
+          a: p.a * scale,
+          b: p.b * scale,
+          c: p.c * scale,
+          E: xfVec(p.E),
+          e: p.e * scale,
+          guideOrigin: xfPt(p.guideOrigin),
+          guideAngleRad: normalizeAngleRad(p.guideAngleRad + rotRad),
+          P: xfVec(p.P),
+          branches: [p.branches[0], p.branches[1]],
+          theta0: normalizeAngleRad(p.theta0 + rotRad),
+        },
+      };
+    }
+    case 'actuatorFourBar': {
+      const p = mech.params;
+      return {
+        type: 'actuatorFourBar',
+        params: {
+          O2: xfPt(p.O2),
+          O4: xfPt(p.O4),
+          O6: xfPt(p.O6),
+          a: p.a * scale,
+          b: p.b * scale,
+          c: p.c * scale,
+          P: xfVec(p.P),
+          minLength: p.minLength * scale,
+          maxLength: p.maxLength * scale,
+          branches: [p.branches[0], p.branches[1]],
+        },
+      };
+    }
   }
-  if (mech.type === 'watt2') {
-    return { type: 'watt2', params: transformWatt2(mech.params, scale, rotRad, tx, ty) };
-  }
-  return { type: 'stephenson3', params: transformStephenson3(mech.params, scale, rotRad, tx, ty) };
 }
 
 /**
@@ -2057,7 +2156,7 @@ export function evaluateMechanismAgainstTarget(
       sweepOut,
       true,
     );
-  } else {
+  } else if (mech.type === 'stephenson3') {
     const p = mech.params;
     ok = sweepStephenson3Fast(
       p.O2[0],
@@ -2083,6 +2182,44 @@ export function evaluateMechanismAgainstTarget(
       sweepOut,
       true,
     );
+  } else {
+    const sw = sweepMechanism(mech, { numSamples: sc.sweepCount, mode: 'crank' });
+    let minMu = Math.PI;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let assembledCount = 0;
+    for (let i = 0; i < sw.sampleCount; i++) {
+      sc.sweepPx[i] = sw.px[i]!;
+      sc.sweepPy[i] = sw.py[i]!;
+      if (sw.assembled[i] === 1) {
+        assembledCount++;
+        for (const muArr of sw.mu) {
+          const mv = muArr[i]!;
+          if (Number.isFinite(mv)) {
+            const eff = Math.min(mv, Math.PI - mv);
+            if (eff < minMu) minMu = eff;
+          }
+        }
+        for (const tr of Object.values(sw.jointTracks)) {
+          const x = tr.x[i]!;
+          const y = tr.y[i]!;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    sweepOut.assembledCount = assembledCount;
+    sweepOut.assembled = assembledCount === sw.sampleCount;
+    sweepOut.minMu = Number.isFinite(minMu) ? minMu : 0;
+    sweepOut.minX = Number.isFinite(minX) ? minX : 0;
+    sweepOut.maxX = Number.isFinite(maxX) ? maxX : 0;
+    sweepOut.minY = Number.isFinite(minY) ? minY : 0;
+    sweepOut.maxY = Number.isFinite(maxY) ? maxY : 0;
+    ok = sweepOut.assembled;
   }
 
   const footprint: Bounds2D = {
