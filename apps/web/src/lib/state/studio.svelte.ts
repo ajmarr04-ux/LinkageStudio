@@ -10,6 +10,7 @@ import {
   solveMechanismPose,
   sweepMechanism,
   type Branch,
+  type FourBarParams,
   type MechanismConfig,
   type MechanismDiagnostics,
   type MechanismJointId,
@@ -21,6 +22,7 @@ import {
   type Unit,
   type Vec2,
 } from '@linkage-studio/core';
+import { inverse } from './inverse.svelte.js';
 
 export type JointId = MechanismJointId;
 export type LockKey = 'O2' | 'O4' | 'O6' | 'a' | 'b' | 'c' | 'E' | 'C' | 'e' | 'd2' | 'f' | 'P';
@@ -128,6 +130,8 @@ function defaultLocks(): ParamLocks {
 }
 
 class StudioStore {
+  mode = $state<'forward' | 'inverse'>('forward');
+  showTargetReference = $state<boolean>(true);
   mechanism = $state<MechanismConfig>(cloneMechanism(MECHANISM_PRESETS[0]!.mechanism));
   presetId = $state<string | null>(MECHANISM_PRESETS[0]!.id);
   unit = $state<Unit>('mm');
@@ -293,8 +297,46 @@ class StudioStore {
     this.requestFitView();
   }
 
+  setMode(nextMode: 'forward' | 'inverse'): void {
+    this.mode = nextMode;
+    if (nextMode === 'inverse') {
+      void inverse.ensureAtlasLoaded();
+    }
+  }
+
+  loadFourBarFromSynthesis(params: FourBarParams): void {
+    this.commitTransaction();
+    this.pushUndo(cloneMechanism(this.mechanism));
+    this.mechanism = {
+      type: 'fourbar',
+      params: {
+        O2: [params.O2[0], params.O2[1]],
+        O4: [params.O4[0], params.O4[1]],
+        a: params.a,
+        b: params.b,
+        c: params.c,
+        P: [params.P[0], params.P[1]],
+        branch: params.branch,
+        theta0: params.theta0,
+      },
+    };
+    this.presetId = null;
+    this.selectedJoint = null;
+    this.showTargetReference = true;
+    this.mode = 'forward';
+    this.ensureAssembledAngle();
+    this.requestFitView();
+    this.showNotice('Loaded synthesized linkage into Forward mode', 'success');
+  }
+
   toSessionDocument(): SessionDocument {
-    return serializeSession(this.mechanism, this.unit, this.currentView);
+    return serializeSession(
+      this.mechanism,
+      this.unit,
+      this.currentView,
+      inverse.toSessionTarget(),
+      inverse.toSessionConstraints(),
+    );
   }
 
   loadSession(doc: SessionDocument, recordUndo = true): void {
@@ -306,6 +348,7 @@ class StudioStore {
     this.unit = doc.units;
     this.presetId = null;
     this.selectedJoint = null;
+    inverse.loadFromSession(doc.target, doc.constraints);
     this.ensureAssembledAngle();
     if (doc.view) {
       this.pendingView = { center: [doc.view.center[0], doc.view.center[1]], zoom: doc.view.zoom };

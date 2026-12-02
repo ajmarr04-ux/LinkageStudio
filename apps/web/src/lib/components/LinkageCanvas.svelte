@@ -1,7 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { getMechanismTopology } from '@linkage-studio/core';
+  import {
+    getMechanismTopology,
+    solveMechanismPose,
+    sweepMechanism,
+    type Bounds2D,
+    type MechanismConfig,
+    type Vec2,
+  } from '@linkage-studio/core';
   import { studio, type JointId } from '../state/studio.svelte.js';
+  import { inverse } from '../state/inverse.svelte.js';
   import { fitCameraToBounds, screenToWorld, type Camera } from '../canvas/camera.js';
   import {
     formatHoverReadout,
@@ -9,6 +17,12 @@
     renderCanvas,
     type HoverTarget,
   } from '../canvas/renderer.js';
+  import {
+    hitTestBoxHandle,
+    hitTestSplineControlPoint,
+    renderInverseOverlay,
+    type BoxHandle,
+  } from '../canvas/inverseOverlay.js';
 
   let containerEl: HTMLDivElement | undefined = $state();
   let canvasEl: HTMLCanvasElement | undefined = $state();
@@ -22,11 +36,36 @@
   let panning = $state(false);
   let panStart = { sx: 0, sy: 0, cx: 0, cy: 0 };
 
+  // Inverse mode interaction state
+  let hoveredControlIdx = $state<number | null>(null);
+  let draggingControlIdx = $state<number | null>(null);
+  let drawingFreehand = $state(false);
+  let movingTarget = $state(false);
+  let moveTargetLastWorld: Vec2 = [0, 0];
+  let draggingBoxHandle = $state<BoxHandle | null>(null);
+  let drawingBoxAnchor: Vec2 | null = null;
+
   let dirty = true;
   let rafId: number | null = null;
   let hasInitialFit = false;
 
   const jointIds = $derived(getMechanismTopology(studio.mechanism.type).allJoints);
+
+  // Active preview mechanism in Inverse mode (when a candidate or cognate is selected)
+  const inversePreviewMech = $derived.by<MechanismConfig | null>(() => {
+    if (studio.mode !== 'inverse' || !inverse.activePreviewParams) return null;
+    return { type: 'fourbar', params: inverse.activePreviewParams };
+  });
+
+  const inversePreviewSweep = $derived.by(() => {
+    if (!inversePreviewMech) return null;
+    return sweepMechanism(inversePreviewMech, { numSamples: 360 });
+  });
+
+  const inversePreviewPose = $derived.by(() => {
+    if (!inversePreviewMech) return null;
+    return solveMechanismPose(inversePreviewMech, studio.theta);
+  });
 
   function scheduleRedraw() {
     dirty = true;
@@ -53,28 +92,81 @@
 
     ctx.save();
     ctx.scale(dpr, dpr);
+
+    const activeMech = inversePreviewMech ?? studio.mechanism;
+    const activePose = inversePreviewPose ?? studio.pose;
+    const activeSweep = inversePreviewSweep ?? studio.sweep;
+    const isInverseWithoutCandidate = studio.mode === 'inverse' && !inversePreviewMech;
+
     renderCanvas(ctx, width, height, camera, {
-      mechanism: studio.mechanism,
-      pose: studio.pose,
-      sweep: studio.sweep,
-      footprint: studio.diagnostics.footprint,
+      mechanism: activeMech,
+      pose: activePose,
+      sweep: activeSweep,
+      footprint:
+        studio.mode === 'forward'
+          ? studio.diagnostics.footprint
+          : (inverse.selectedCandidate?.footprint ?? null),
       locks: studio.locks,
       unit: studio.unit,
       theme: studio.theme,
-      showJointPaths: studio.showJointPaths,
-      showFootprint: studio.showFootprint,
-      ghostCount: studio.ghostCount,
+      showJointPaths: studio.mode === 'forward' ? studio.showJointPaths : false,
+      showFootprint: studio.mode === 'forward' ? studio.showFootprint : false,
+      ghostCount: studio.mode === 'forward' ? studio.ghostCount : 0,
       tickIntervalDeg: studio.tickIntervalDeg,
-      hover,
-      draggingJoint,
-      selectedJoint: studio.selectedJoint,
+      hover: studio.mode === 'forward' ? hover : null,
+      draggingJoint: studio.mode === 'forward' ? draggingJoint : null,
+      selectedJoint: studio.mode === 'forward' ? studio.selectedJoint : null,
     });
+
+    // Subtle veil over forward mechanism when in Inverse mode before candidates are found
+    if (isInverseWithoutCandidate) {
+      ctx.fillStyle =
+        studio.theme === 'dark' ? 'rgba(15, 23, 42, 0.72)' : 'rgba(248, 250, 252, 0.75)';
+      ctx.fillRect(0, 0, width, height);
+    }
+
+    renderInverseOverlay(ctx, width, height, camera, {
+      mode: studio.mode,
+      target: inverse.target,
+      resampled: inverse.resampledTarget,
+      showReferenceInForward: studio.showTargetReference,
+      freehandDraft: inverse.freehandDraft,
+      boundingBox: inverse.constraints.boundingBox,
+      deviations: inverse.selectedCandidate?.deviations ?? null,
+      showDeviationOverlay: inverse.showDeviationOverlay,
+      hoveredControlIdx,
+      draggingControlIdx,
+      targetTool: inverse.targetTool,
+      theme: studio.theme,
+    });
+
     ctx.restore();
   }
 
   function fitView() {
-    const bounds = studio.diagnostics.footprint ?? studio.diagnostics.curveStats.bounds;
-    camera = fitCameraToBounds(bounds, width, height);
+    if (studio.mode === 'inverse') {
+      const tb = inverse.resampledTarget?.bounds ?? null;
+      const bb = inverse.constraints.boundingBox;
+      const fp = inverse.selectedCandidate?.footprint ?? null;
+      let combined: Bounds2D | null = null;
+      for (const b of [tb, bb, fp]) {
+        if (!b) continue;
+        if (!combined) {
+          combined = { ...b };
+        } else {
+          combined.minX = Math.min(combined.minX, b.minX);
+          combined.maxX = Math.max(combined.maxX, b.maxX);
+          combined.minY = Math.min(combined.minY, b.minY);
+          combined.maxY = Math.max(combined.maxY, b.maxY);
+          combined.width = combined.maxX - combined.minX;
+          combined.height = combined.maxY - combined.minY;
+        }
+      }
+      camera = fitCameraToBounds(combined ?? studio.diagnostics.footprint, width, height);
+    } else {
+      const bounds = studio.diagnostics.footprint ?? studio.diagnostics.curveStats.bounds;
+      camera = fitCameraToBounds(bounds, width, height);
+    }
     scheduleRedraw();
   }
 
@@ -94,8 +186,10 @@
     }
   });
 
-  // Trigger redraw whenever reactive studio state or camera changes
+  // Trigger redraw whenever reactive studio, inverse, or camera state changes
   $effect(() => {
+    void studio.mode;
+    void studio.showTargetReference;
     void studio.mechanism;
     void studio.pose;
     void studio.sweep;
@@ -108,6 +202,16 @@
     void studio.ghostCount;
     void studio.tickIntervalDeg;
     void studio.selectedJoint;
+    void inverse.target;
+    void inverse.resampledTarget;
+    void inverse.freehandDraft;
+    void inverse.constraints;
+    void inverse.selectedCandidate;
+    void inverse.activePreviewParams;
+    void inverse.showDeviationOverlay;
+    void inverse.targetTool;
+    void hoveredControlIdx;
+    void draggingControlIdx;
     void camera;
     void width;
     void height;
@@ -157,16 +261,33 @@
     };
   });
 
-  function getPointerCanvasCoords(e: PointerEvent | WheelEvent): [number, number] {
+  function getPointerCanvasCoords(e: PointerEvent | WheelEvent | MouseEvent): [number, number] {
     const rect = canvasEl!.getBoundingClientRect();
     return [e.clientX - rect.left, e.clientY - rect.top];
+  }
+
+  function handleContextMenu(e: MouseEvent) {
+    if (studio.mode !== 'inverse' || !canvasEl) return;
+    const [sx, sy] = getPointerCanvasCoords(e);
+    const ctrlIdx = hitTestSplineControlPoint(
+      sx,
+      sy,
+      inverse.target?.controlPoints,
+      camera,
+      width,
+      height,
+    );
+    if (ctrlIdx !== null) {
+      e.preventDefault();
+      inverse.removeSplineControlPoint(ctrlIdx);
+    }
   }
 
   function handlePointerDown(e: PointerEvent) {
     if (!canvasEl) return;
     const [sx, sy] = getPointerCanvasCoords(e);
 
-    if (e.button === 1) {
+    if (e.button === 1 || (e.button === 0 && e.altKey)) {
       panning = true;
       panStart = { sx, sy, cx: camera.cx, cy: camera.cy };
       canvasEl.setPointerCapture(e.pointerId);
@@ -174,6 +295,78 @@
     }
     if (e.button !== 0) return;
 
+    if (studio.mode === 'inverse') {
+      const [wx, wy] = screenToWorld(camera, sx, sy, width, height);
+
+      // 1. Check constraint box corner handles first
+      const boxHandle = hitTestBoxHandle(sx, sy, inverse.constraints.boundingBox, camera, width, height);
+      if (boxHandle) {
+        draggingBoxHandle = boxHandle;
+        canvasEl.setPointerCapture(e.pointerId);
+        return;
+      }
+
+      // 2. Box draw tool
+      if (inverse.targetTool === 'box') {
+        drawingBoxAnchor = [wx, wy];
+        inverse.setBoundingBox({
+          minX: wx,
+          maxX: wx + 1,
+          minY: wy,
+          maxY: wy + 1,
+          width: 1,
+          height: 1,
+        });
+        canvasEl.setPointerCapture(e.pointerId);
+        return;
+      }
+
+      // 3. Freehand draw tool
+      if (inverse.targetTool === 'freehand') {
+        drawingFreehand = true;
+        inverse.freehandDraft = [[wx, wy]];
+        canvasEl.setPointerCapture(e.pointerId);
+        return;
+      }
+
+      // 4. Spline tool: drag existing control point or click to add
+      const ctrlIdx = hitTestSplineControlPoint(
+        sx,
+        sy,
+        inverse.target?.controlPoints,
+        camera,
+        width,
+        height,
+      );
+      if (ctrlIdx !== null) {
+        draggingControlIdx = ctrlIdx;
+        canvasEl.setPointerCapture(e.pointerId);
+        return;
+      }
+
+      if (inverse.targetTool === 'spline') {
+        inverse.addSplineControlPoint([wx, wy]);
+        const newIdx = (inverse.target?.controlPoints?.length ?? 1) - 1;
+        draggingControlIdx = newIdx;
+        canvasEl.setPointerCapture(e.pointerId);
+        return;
+      }
+
+      // 5. Move target tool
+      if (inverse.targetTool === 'select' && inverse.target) {
+        movingTarget = true;
+        moveTargetLastWorld = [wx, wy];
+        canvasEl.setPointerCapture(e.pointerId);
+        return;
+      }
+
+      panning = true;
+      panStart = { sx, sy, cx: camera.cx, cy: camera.cy };
+      canvasEl.setPointerCapture(e.pointerId);
+      return;
+    }
+
+    // Forward mode pointer handling
     const hit = hitTestScene(
       sx,
       sy,
@@ -202,13 +395,6 @@
     if (!canvasEl) return;
     const [sx, sy] = getPointerCanvasCoords(e);
 
-    if (draggingJoint) {
-      const [wx, wy] = screenToWorld(camera, sx, sy, width, height);
-      studio.dragJointTo(draggingJoint, wx, wy);
-      hover = { kind: 'joint', id: draggingJoint, x: wx, y: wy };
-      return;
-    }
-
     if (panning) {
       const dx = sx - panStart.sx;
       const dy = sy - panStart.sy;
@@ -217,6 +403,71 @@
         cx: panStart.cx - dx / camera.zoom,
         cy: panStart.cy + dy / camera.zoom,
       };
+      return;
+    }
+
+    if (studio.mode === 'inverse') {
+      const [wx, wy] = screenToWorld(camera, sx, sy, width, height);
+
+      if (draggingBoxHandle && inverse.constraints.boundingBox) {
+        const bb = { ...inverse.constraints.boundingBox };
+        if (draggingBoxHandle === 'nw' || draggingBoxHandle === 'sw') bb.minX = wx;
+        if (draggingBoxHandle === 'ne' || draggingBoxHandle === 'se') bb.maxX = wx;
+        if (draggingBoxHandle === 'nw' || draggingBoxHandle === 'ne') bb.maxY = wy;
+        if (draggingBoxHandle === 'sw' || draggingBoxHandle === 'se') bb.minY = wy;
+        const minX = Math.min(bb.minX, bb.maxX);
+        const maxX = Math.max(bb.minX, bb.maxX);
+        const minY = Math.min(bb.minY, bb.maxY);
+        const maxY = Math.max(bb.minY, bb.maxY);
+        inverse.setBoundingBox({ minX, maxX, minY, maxY, width: maxX - minX, height: maxY - minY });
+        return;
+      }
+
+      if (drawingBoxAnchor) {
+        const minX = Math.min(drawingBoxAnchor[0], wx);
+        const maxX = Math.max(drawingBoxAnchor[0], wx);
+        const minY = Math.min(drawingBoxAnchor[1], wy);
+        const maxY = Math.max(drawingBoxAnchor[1], wy);
+        inverse.setBoundingBox({ minX, maxX, minY, maxY, width: maxX - minX, height: maxY - minY });
+        return;
+      }
+
+      if (drawingFreehand) {
+        const prev = inverse.freehandDraft[inverse.freehandDraft.length - 1];
+        if (!prev || Math.hypot(wx - prev[0], wy - prev[1]) > 1.2 / Math.max(camera.zoom, 0.5)) {
+          inverse.freehandDraft = [...inverse.freehandDraft, [wx, wy]];
+        }
+        return;
+      }
+
+      if (draggingControlIdx !== null) {
+        inverse.moveSplineControlPoint(draggingControlIdx, [wx, wy]);
+        return;
+      }
+
+      if (movingTarget) {
+        const dx = wx - moveTargetLastWorld[0];
+        const dy = wy - moveTargetLastWorld[1];
+        moveTargetLastWorld = [wx, wy];
+        inverse.translateTarget(dx, dy);
+        return;
+      }
+
+      hoveredControlIdx = hitTestSplineControlPoint(
+        sx,
+        sy,
+        inverse.target?.controlPoints,
+        camera,
+        width,
+        height,
+      );
+      return;
+    }
+
+    if (draggingJoint) {
+      const [wx, wy] = screenToWorld(camera, sx, sy, width, height);
+      studio.dragJointTo(draggingJoint, wx, wy);
+      hover = { kind: 'joint', id: draggingJoint, x: wx, y: wy };
       return;
     }
 
@@ -237,6 +488,23 @@
       draggingJoint = null;
       studio.commitTransaction();
     }
+    if (draggingControlIdx !== null) {
+      draggingControlIdx = null;
+    }
+    if (drawingFreehand) {
+      drawingFreehand = false;
+      inverse.commitFreehandStroke(inverse.freehandDraft);
+    }
+    if (movingTarget) {
+      movingTarget = false;
+    }
+    if (draggingBoxHandle) {
+      draggingBoxHandle = null;
+    }
+    if (drawingBoxAnchor) {
+      drawingBoxAnchor = null;
+      inverse.targetTool = 'spline';
+    }
     if (panning) {
       panning = false;
     }
@@ -248,6 +516,7 @@
   function handlePointerLeave() {
     if (!draggingJoint && !panning) {
       hover = null;
+      hoveredControlIdx = null;
     }
   }
 
@@ -269,10 +538,20 @@
     camera = { ...camera, zoom: Math.max(0.15, Math.min(40, camera.zoom * factor)) };
   }
 
-  const hoverText = $derived(formatHoverReadout(hover, studio.unit));
-  const cursorStyle = $derived(
-    draggingJoint || panning ? 'grabbing' : hover?.kind === 'joint' ? 'grab' : 'default',
+  const hoverText = $derived(
+    studio.mode === 'forward' ? formatHoverReadout(hover, studio.unit) : null,
   );
+  const cursorStyle = $derived.by(() => {
+    if (draggingJoint || panning || movingTarget || draggingControlIdx !== null) return 'grabbing';
+    if (studio.mode === 'inverse') {
+      if (hoveredControlIdx !== null) return 'grab';
+      if (inverse.targetTool === 'freehand' || inverse.targetTool === 'box' || inverse.targetTool === 'spline') {
+        return 'crosshair';
+      }
+      if (inverse.targetTool === 'select') return 'move';
+    }
+    return hover?.kind === 'joint' ? 'grab' : 'default';
+  });
 
   function handleJointKeydown(id: JointId, e: KeyboardEvent) {
     const step = e.shiftKey ? 5 : 1;
@@ -304,6 +583,7 @@
     onpointerup={handlePointerUp}
     onpointercancel={handlePointerUp}
     onpointerleave={handlePointerLeave}
+    oncontextmenu={handleContextMenu}
     onwheel={handleWheel}
     aria-label="Interactive planar linkage canvas"
   ></canvas>

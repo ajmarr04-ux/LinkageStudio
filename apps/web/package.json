@@ -11,7 +11,8 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
-    "@linkage-studio/core": "workspace:*"
+    "@linkage-studio/core": "workspace:*",
+    "@linkage-studio/synth": "workspace:*"
   },
   "devDependencies": {
     "@playwright/test": "^1.51.1",

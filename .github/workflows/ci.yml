@@ -32,8 +32,14 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
-      - name: Core kinematics tests
+      - name: Core & synthesis tests
         run: pnpm test
+
+      - name: Stage 2 fitness benchmark
+        run: pnpm bench
+
+      - name: Build small atlas for E2E
+        run: pnpm atlas:build --preset small
 
       - name: Build
         run: pnpm build
@@ -44,5 +50,5 @@ jobs:
       - name: Install Playwright Chromium
         run: pnpm --filter @linkage-studio/web exec playwright install --with-deps chromium
 
-      - name: Playwright smoke tests
+      - name: Playwright smoke & inverse E2E tests
         run: pnpm test:e2e

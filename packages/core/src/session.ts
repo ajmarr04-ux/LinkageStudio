@@ -1,7 +1,9 @@
 import type {
   Branch,
   MechanismConfig,
+  SessionConstraints,
   SessionDocument,
+  SessionTarget,
   Unit,
   Vec2,
 } from './types.js';
@@ -38,10 +40,27 @@ export function serializeSession(
   mechanism: MechanismConfig,
   units: Unit,
   view?: { center: Vec2; zoom: number },
+  target?: SessionTarget,
+  constraints?: SessionConstraints,
 ): SessionDocument {
-  const viewField = view
-    ? { center: [view.center[0], view.center[1]] as Vec2, zoom: view.zoom }
-    : undefined;
+  const extras: Partial<Pick<SessionDocument, 'view' | 'target' | 'constraints'>> = {};
+  if (view) {
+    extras.view = { center: [view.center[0], view.center[1]], zoom: view.zoom };
+  }
+  if (target) {
+    extras.target = {
+      closed: target.closed,
+      ...(target.source ? { source: target.source } : {}),
+      ...(target.controlPoints ? { controlPoints: target.controlPoints.map((p) => [p[0], p[1]] as Vec2) } : {}),
+      points: target.points.map((p) => [p[0], p[1]] as Vec2),
+      ...(target.timing && target.timing.length > 0 ? { timing: target.timing } : {}),
+      ...(target.precision && target.precision.length > 0 ? { precision: target.precision } : {}),
+      ...(target.placement ? { placement: { ...target.placement } } : {}),
+    };
+  }
+  if (constraints) {
+    extras.constraints = { ...constraints };
+  }
 
   if (mechanism.type === 'fourbar') {
     const p = mechanism.params;
@@ -61,7 +80,7 @@ export function serializeSession(
         branches: [p.branch],
         theta0: p.theta0,
       },
-      ...(viewField ? { view: viewField } : {}),
+      ...extras,
     };
   }
 
@@ -87,7 +106,7 @@ export function serializeSession(
         branches: [p.branches[0], p.branches[1]],
         theta0: p.theta0,
       },
-      ...(viewField ? { view: viewField } : {}),
+      ...extras,
     };
   }
 
@@ -112,7 +131,7 @@ export function serializeSession(
       branches: [p.branches[0], p.branches[1]],
       theta0: p.theta0,
     },
-    ...(viewField ? { view: viewField } : {}),
+    ...extras,
   };
 }
 
@@ -161,6 +180,80 @@ export function parseSession(raw: unknown): SessionDocument {
     }
   }
 
+  let target: SessionTarget | undefined;
+  if (obj['target'] && typeof obj['target'] === 'object') {
+    const tr = obj['target'] as Record<string, unknown>;
+    if (Array.isArray(tr['points'])) {
+      const pts: Vec2[] = [];
+      for (let i = 0; i < tr['points'].length; i++) {
+        pts.push(parseVec2(tr['points'][i], `target.points[${i}]`));
+      }
+      const ctrlRaw = tr['controlPoints'];
+      let controlPoints: Vec2[] | undefined;
+      if (Array.isArray(ctrlRaw)) {
+        controlPoints = [];
+        for (let i = 0; i < ctrlRaw.length; i++) {
+          controlPoints.push(parseVec2(ctrlRaw[i], `target.controlPoints[${i}]`));
+        }
+      }
+      const plRaw = tr['placement'];
+      let placement: SessionTarget['placement'];
+      if (plRaw && typeof plRaw === 'object') {
+        const pObj = plRaw as Record<string, unknown>;
+        placement = {
+          position: pObj['position'] === 'free' ? 'free' : 'fixed',
+          rotation: pObj['rotation'] === 'free' ? 'free' : 'fixed',
+          scale: pObj['scale'] === 'free' ? 'free' : 'fixed',
+        };
+      }
+      target = {
+        closed: tr['closed'] !== false,
+        ...(typeof tr['source'] === 'string' ? { source: tr['source'] } : {}),
+        ...(controlPoints ? { controlPoints } : {}),
+        points: pts,
+        ...(placement ? { placement } : {}),
+      };
+    }
+  }
+
+  let constraints: SessionConstraints | undefined;
+  if (obj['constraints'] && typeof obj['constraints'] === 'object') {
+    const cr = obj['constraints'] as Record<string, unknown>;
+    constraints = {};
+    if (typeof cr['fullRotation'] === 'boolean') constraints.fullRotation = cr['fullRotation'];
+    if (isFiniteNum(cr['minLinkLength']) && cr['minLinkLength'] > 0) {
+      constraints.minLinkLength = cr['minLinkLength'];
+    }
+    if (cr['maxLinkLength'] === null) {
+      constraints.maxLinkLength = null;
+    } else if (isFiniteNum(cr['maxLinkLength']) && cr['maxLinkLength'] > 0) {
+      constraints.maxLinkLength = cr['maxLinkLength'];
+    } else if (isFiniteNum(cr['maxLink']) && cr['maxLink'] > 0) {
+      constraints.maxLinkLength = cr['maxLink'];
+    }
+    if (isFiniteNum(cr['maxLengthRatio']) && cr['maxLengthRatio'] > 1) {
+      constraints.maxLengthRatio = cr['maxLengthRatio'];
+    }
+    if (isFiniteNum(cr['minTransmissionAngleDeg']) && cr['minTransmissionAngleDeg'] >= 0) {
+      constraints.minTransmissionAngleDeg = cr['minTransmissionAngleDeg'];
+    }
+    const boxRaw = cr['boundingBox'] ?? cr['box'];
+    if (boxRaw === null) {
+      constraints.boundingBox = null;
+    } else if (Array.isArray(boxRaw) && boxRaw.length === 2) {
+      constraints.boundingBox = [
+        parseVec2(boxRaw[0], 'constraints.boundingBox[0]'),
+        parseVec2(boxRaw[1], 'constraints.boundingBox[1]'),
+      ];
+    }
+  }
+
+  const extras: Partial<Pick<SessionDocument, 'view' | 'target' | 'constraints'>> = {
+    ...(view ? { view } : {}),
+    ...(target ? { target } : {}),
+    ...(constraints ? { constraints } : {}),
+  };
+
   if (type === 'fourbar') {
     const b0 = parseBranch(branchesRaw[0], 'branches[0]');
     return {
@@ -179,7 +272,7 @@ export function parseSession(raw: unknown): SessionDocument {
         branches: [b0],
         theta0,
       },
-      ...(view ? { view } : {}),
+      ...extras,
     };
   }
 
@@ -206,7 +299,7 @@ export function parseSession(raw: unknown): SessionDocument {
         branches: [b0, b1],
         theta0,
       },
-      ...(view ? { view } : {}),
+      ...extras,
     };
   }
 
@@ -233,7 +326,7 @@ export function parseSession(raw: unknown): SessionDocument {
         branches: [b0, b1],
         theta0,
       },
-      ...(view ? { view } : {}),
+      ...extras,
     };
   }
 

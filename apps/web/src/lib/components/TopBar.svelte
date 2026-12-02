@@ -72,14 +72,25 @@
     </div>
 
     <div class="segmented" role="group" aria-label="Workspace mode">
-      <button type="button" class="active" aria-pressed="true">Forward</button>
       <button
         type="button"
-        disabled
-        title="Inverse synthesis arrives in Milestone 3"
-        aria-disabled="true"
+        id="mode-forward"
+        class:active={studio.mode === 'forward'}
+        aria-pressed={studio.mode === 'forward'}
+        title="Forward simulation mode (1)"
+        onclick={() => studio.setMode('forward')}
       >
-        Inverse <span class="soon">M3</span>
+        Forward
+      </button>
+      <button
+        type="button"
+        id="mode-inverse"
+        class:active={studio.mode === 'inverse'}
+        aria-pressed={studio.mode === 'inverse'}
+        title="Inverse path synthesis mode (2)"
+        onclick={() => studio.setMode('inverse')}
+      >
+        Inverse
       </button>
     </div>
 
@@ -244,16 +255,6 @@
     font-size: 12px;
     font-weight: 500;
     white-space: nowrap;
-  }
-
-  .soon {
-    font-size: 9px;
-    font-weight: 700;
-    padding: 1px 4px;
-    border-radius: 3px;
-    background: var(--bg-hover);
-    color: var(--text-muted);
-    margin-left: 2px;
   }
 
   .undo-group {

@@ -7,3 +7,8 @@ export * from './cognates.js';
 export * from './presets.js';
 export * from './session.js';
 export * from './export/index.js';
+export * from './fft.js';
+export * from './target.js';
+export * from './metrics.js';
+export * from './import/index.js';
+export * from './atlasFormat.js';

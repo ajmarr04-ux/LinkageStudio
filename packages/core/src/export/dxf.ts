@@ -4,6 +4,8 @@ import type { MechanismConfig, MechanismPose, MechanismSweepResult } from '../ty
 export interface DXFExportOptions {
   /** Radius of pivot marker circles in mm (default 2) */
   pivotRadiusMm?: number;
+  /** Optional target path to export on the TARGET layer */
+  target?: { points: Array<[number, number]>; closed: boolean } | null;
 }
 
 function fmt(n: number): string {
@@ -155,6 +157,11 @@ export function exportMechanismDXF(
   const singleClosed = sweep.isClosedCircuit && segments.length === 1;
   for (const seg of segments) {
     addPolyline(out, 'CURVE', seg, singleClosed);
+  }
+
+  // 4. TARGET: optional reference/target path
+  if (options.target && options.target.points.length >= 2) {
+    addPolyline(out, 'TARGET', options.target.points, options.target.closed);
   }
 
   pushPair(out, 0, 'ENDSEC');

@@ -384,12 +384,35 @@ export type SessionMechanism =
       theta0: number;
     };
 
+export interface SessionConstraints {
+  fullRotation?: boolean;
+  minLinkLength?: number;
+  maxLinkLength?: number | null;
+  maxLengthRatio?: number;
+  minTransmissionAngleDeg?: number;
+  boundingBox?: [Vec2, Vec2] | null;
+}
+
+export interface SessionTarget {
+  closed: boolean;
+  source?: string;
+  controlPoints?: Vec2[];
+  points: Vec2[];
+  timing?: Array<{ index: number; theta: number }>;
+  precision?: Array<{ point: Vec2; theta?: number }>;
+  placement?: {
+    position: 'fixed' | 'free';
+    rotation: 'fixed' | 'free';
+    scale: 'fixed' | 'free';
+  };
+}
+
 export interface SessionDocument {
   schema: 'linkage-studio/1';
   units: Unit;
   mechanism: SessionMechanism;
-  target?: unknown;
-  constraints?: Record<string, unknown>;
+  target?: SessionTarget;
+  constraints?: SessionConstraints;
   view?: {
     center: Vec2;
     zoom: number;

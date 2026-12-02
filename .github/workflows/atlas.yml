@@ -1,0 +1,43 @@
+name: Generate Shape Atlas
+
+on:
+  workflow_dispatch:
+    inputs:
+      count:
+        description: 'Target number of 4-bar atlas entries'
+        required: false
+        default: '150000'
+      seed:
+        description: 'Deterministic RNG seed'
+        required: false
+        default: '20261201'
+
+jobs:
+  atlas:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.21.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate 4-bar atlas
+        run: pnpm atlas:build --count ${{ inputs.count }} --seed ${{ inputs.seed }}
+
+      - name: Upload atlas artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fourbar-atlas-${{ inputs.count }}-${{ inputs.seed }}
+          path: apps/web/public/atlas/

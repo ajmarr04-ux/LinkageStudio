@@ -1,0 +1,557 @@
+<script lang="ts">
+  import {
+    dxfToTarget,
+    parseCSVTarget,
+    parseDXF,
+    parseJSONTarget,
+    type ParsedDXF,
+  } from '@linkage-studio/core';
+  import {
+    importSVGPathAsTarget,
+    inspectSVGPaths,
+    type ParsedSVGDocument,
+  } from '../../io/svgImport.js';
+  import { inverse } from '../../state/inverse.svelte.js';
+  import { studio } from '../../state/studio.svelte.js';
+
+  let importKind = $state<'svg' | 'csv' | 'dxf'>('svg');
+  let pasteText = $state('');
+  let importError = $state<string | null>(null);
+
+  // SVG import staging
+  let parsedSvg = $state<ParsedSVGDocument | null>(null);
+  let svgPathIdx = $state<number>(0);
+  let svgMmPerUnit = $state<number>(1);
+
+  // DXF import staging
+  let parsedDxf = $state<ParsedDXF | null>(null);
+  let dxfLayer = $state<string>('');
+  let dxfScale = $state<number>(1);
+
+  async function handleFileUpload(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    importError = null;
+    try {
+      const text = await file.text();
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.svg')) {
+        importKind = 'svg';
+        const info = inspectSVGPaths(text);
+        parsedSvg = info;
+        svgPathIdx = 0;
+        svgMmPerUnit = Number(info.defaultMmPerUnit.toFixed(4));
+        applySvgImport();
+      } else if (lower.endsWith('.dxf')) {
+        importKind = 'dxf';
+        const info = parseDXF(text);
+        parsedDxf = info;
+        dxfLayer =
+          info.layers.find((l) => l.toUpperCase() === 'TARGET') ??
+          info.layers.find((l) => l.toUpperCase() === 'CURVE') ??
+          info.layers[0] ??
+          '';
+        dxfScale = info.detectedScaleToMm;
+        applyDxfImport();
+      } else if (lower.endsWith('.json')) {
+        importKind = 'csv';
+        const res = parseJSONTarget(text, { unit: studio.unit });
+        inverse.setTarget(res.target);
+        studio.requestFitView();
+        studio.showNotice(`Imported JSON target (${res.pointCount} pts)`, 'success');
+      } else {
+        importKind = 'csv';
+        const res = parseCSVTarget(text, { unit: studio.unit });
+        inverse.setTarget(res.target);
+        studio.requestFitView();
+        studio.showNotice(`Imported CSV target (${res.pointCount} pts)`, 'success');
+      }
+    } catch (err) {
+      importError = err instanceof Error ? err.message : 'Failed to import file';
+    } finally {
+      input.value = '';
+    }
+  }
+
+  function applySvgImport() {
+    if (!parsedSvg) return;
+    importError = null;
+    try {
+      const target = importSVGPathAsTarget(
+        parsedSvg.svgText,
+        svgPathIdx,
+        svgMmPerUnit > 0 ? svgMmPerUnit : 1,
+      );
+      inverse.setTarget(target);
+      studio.requestFitView();
+      studio.showNotice(`Imported SVG path (${target.points.length} pts)`, 'success');
+    } catch (err) {
+      importError = err instanceof Error ? err.message : 'SVG import error';
+    }
+  }
+
+  function applyDxfImport() {
+    if (!parsedDxf) return;
+    importError = null;
+    try {
+      const { target, layer } = dxfToTarget(parsedDxf, {
+        layer: dxfLayer || undefined,
+        scaleToMm: dxfScale > 0 ? dxfScale : 1,
+      });
+      inverse.setTarget(target);
+      studio.requestFitView();
+      studio.showNotice(`Imported DXF layer "${layer}" (${target.points.length} pts)`, 'success');
+    } catch (err) {
+      importError = err instanceof Error ? err.message : 'DXF import error';
+    }
+  }
+
+  function handlePasteImport() {
+    importError = null;
+    const trimmed = pasteText.trim();
+    if (!trimmed) return;
+    try {
+      const res =
+        trimmed.startsWith('[') || trimmed.startsWith('{')
+          ? parseJSONTarget(trimmed, { unit: studio.unit })
+          : parseCSVTarget(trimmed, { unit: studio.unit });
+      inverse.setTarget(res.target);
+      studio.requestFitView();
+      studio.showNotice(`Imported ${res.pointCount} target points`, 'success');
+    } catch (err) {
+      importError = err instanceof Error ? err.message : 'Could not parse pasted data';
+    }
+  }
+
+  const resampled = $derived(inverse.resampledTarget);
+</script>
+
+<div class="inv-section">
+  <div class="section-header">
+    <h3>Canvas Tool</h3>
+    <div class="btn-row">
+      <button
+        type="button"
+        id="tool-spline"
+        class:active={inverse.targetTool === 'spline'}
+        onclick={() => (inverse.targetTool = 'spline')}
+        title="Click canvas to add spline points; drag to move; right-click to delete"
+      >
+        Spline
+      </button>
+      <button
+        type="button"
+        id="tool-freehand"
+        class:active={inverse.targetTool === 'freehand'}
+        onclick={() => (inverse.targetTool = 'freehand')}
+        title="Draw freehand curve; automatically smoothed to editable spline"
+      >
+        Freehand
+      </button>
+      <button
+        type="button"
+        id="tool-select"
+        class:active={inverse.targetTool === 'select'}
+        onclick={() => (inverse.targetTool = 'select')}
+        title="Drag target to reposition"
+      >
+        Move
+      </button>
+    </div>
+  </div>
+
+  <p class="hint">
+    {#if inverse.targetTool === 'spline'}
+      Click empty canvas to add spline points. Drag handles to adjust; right-click a handle to remove it.
+    {:else if inverse.targetTool === 'freehand'}
+      Click and drag on the canvas to sketch a curve. Release to smooth into an editable spline.
+    {:else}
+      Drag the target path on the canvas to reposition it.
+    {/if}
+  </p>
+
+  <div class="row-between">
+    <span class="field-label">Quick Samples</span>
+    <div class="btn-row">
+      <button type="button" id="sample-oval" onclick={() => { inverse.loadSampleTarget('oval'); studio.requestFitView(); }}>
+        Oval
+      </button>
+      <button type="button" id="sample-crank" onclick={() => { inverse.loadSampleTarget('crank-rocker'); studio.requestFitView(); }}>
+        4-Bar
+      </button>
+      <button type="button" id="sample-hoeken" onclick={() => { inverse.loadSampleTarget('hoeken'); studio.requestFitView(); }}>
+        Hoeken
+      </button>
+      <button type="button" class="btn-ghost" onclick={() => inverse.clearTarget()}>
+        Clear
+      </button>
+    </div>
+  </div>
+
+  {#if inverse.target && resampled}
+    <div class="stats-grid">
+      <div>
+        <span class="stat-k">Span</span>
+        <span class="stat-v">{resampled.bounds.width.toFixed(1)} × {resampled.bounds.height.toFixed(1)} mm</span>
+      </div>
+      <div>
+        <span class="stat-k">Length</span>
+        <span class="stat-v">{resampled.arcLength.toFixed(1)} mm ({resampled.n} pts)</span>
+      </div>
+    </div>
+
+    <div class="row-between">
+      <label class="checkbox-inline">
+        <input
+          type="checkbox"
+          id="target-closed-toggle"
+          checked={inverse.target.closed}
+          onchange={(e) => inverse.setTargetClosed((e.currentTarget as HTMLInputElement).checked)}
+        />
+        <span>Closed loop</span>
+      </label>
+      <div class="btn-row">
+        <button type="button" title="Scale target down 10%" onclick={() => inverse.transformTarget(0, 0, 0, 0.9)}>
+          −10%
+        </button>
+        <button type="button" title="Scale target up 10%" onclick={() => inverse.transformTarget(0, 0, 0, 1.1)}>
+          +10%
+        </button>
+        <button type="button" title="Rotate target CCW 15°" onclick={() => inverse.transformTarget(0, 0, Math.PI / 12, 1)}>
+          ↻15°
+        </button>
+      </div>
+    </div>
+
+    <div class="subsection">
+      <h4>Placement Freedom</h4>
+      <div class="placement-grid">
+        {#each (['position', 'rotation', 'scale'] as const) as field (field)}
+          <div class="placement-row">
+            <span class="cap">{field}</span>
+            <div class="segmented-sm">
+              <button
+                type="button"
+                class:active={inverse.target.placement[field] === 'fixed'}
+                onclick={() => inverse.setPlacementField(field, 'fixed')}
+              >
+                Fixed
+              </button>
+              <button
+                type="button"
+                class:active={inverse.target.placement[field] === 'free'}
+                onclick={() => inverse.setPlacementField(field, 'free')}
+              >
+                Free
+              </button>
+            </div>
+          </div>
+        {/each}
+      </div>
+    </div>
+  {/if}
+
+  <div class="subsection">
+    <h4>Import Target (SVG / CSV / JSON / DXF)</h4>
+    <label class="file-drop">
+      <input
+        type="file"
+        id="target-file-input"
+        accept=".svg,.csv,.txt,.json,.dxf"
+        onchange={handleFileUpload}
+      />
+      <span>Choose SVG, CSV, JSON, or DXF file…</span>
+    </label>
+
+    {#if parsedSvg && importKind === 'svg'}
+      <div class="import-box">
+        <label class="field-row">
+          <span>Path</span>
+          <select
+            bind:value={svgPathIdx}
+            onchange={applySvgImport}
+          >
+            {#each parsedSvg.paths as p (p.index)}
+              <option value={p.index}>{p.label}</option>
+            {/each}
+          </select>
+        </label>
+        <label class="field-row">
+          <span>mm / unit</span>
+          <input
+            type="number"
+            step="0.1"
+            min="0.001"
+            bind:value={svgMmPerUnit}
+            onchange={applySvgImport}
+          />
+        </label>
+      </div>
+    {/if}
+
+    {#if parsedDxf && importKind === 'dxf'}
+      <div class="import-box">
+        <label class="field-row">
+          <span>DXF Layer</span>
+          <select bind:value={dxfLayer} onchange={applyDxfImport}>
+            {#each parsedDxf.layers as layer (layer)}
+              <option value={layer}>{layer}</option>
+            {/each}
+          </select>
+        </label>
+        <label class="field-row">
+          <span>mm / unit</span>
+          <input
+            type="number"
+            step="0.1"
+            min="0.001"
+            bind:value={dxfScale}
+            onchange={applyDxfImport}
+          />
+        </label>
+      </div>
+    {/if}
+
+    <details class="paste-details">
+      <summary>Paste CSV or JSON coordinates</summary>
+      <textarea
+        id="target-paste-input"
+        rows="4"
+        placeholder="x,y&#10;10,40&#10;40,70&#10;80,45&#10;50,20"
+        bind:value={pasteText}
+      ></textarea>
+      <button type="button" id="btn-import-paste" onclick={handlePasteImport}>
+        Import Pasted Points
+      </button>
+    </details>
+
+    {#if importError}
+      <div class="err-banner" role="alert">{importError}</div>
+    {/if}
+  </div>
+</div>
+
+<style>
+  .inv-section {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 12px;
+  }
+
+  .section-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  h3,
+  h4 {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .hint {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--text-muted);
+  }
+
+  .btn-row {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .btn-row button {
+    padding: 4px 8px;
+    font-size: 11px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+  }
+
+  .btn-row button.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+
+  .btn-ghost {
+    color: var(--text-muted) !important;
+  }
+
+  .row-between {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .field-label {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+
+  .stats-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    padding: 8px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface-subtle);
+    border: 1px solid var(--border);
+  }
+
+  .stat-k {
+    display: block;
+    font-size: 10px;
+    color: var(--text-muted);
+  }
+
+  .stat-v {
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .checkbox-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .subsection {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+  }
+
+  .placement-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .placement-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+  }
+
+  .cap {
+    text-transform: capitalize;
+    color: var(--text-secondary);
+  }
+
+  .segmented-sm {
+    display: inline-flex;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+  }
+
+  .segmented-sm button {
+    border: none;
+    border-radius: 0;
+    padding: 3px 8px;
+    font-size: 11px;
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+  }
+
+  .segmented-sm button.active {
+    background: var(--accent);
+    color: #fff;
+  }
+
+  .file-drop {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 10px;
+    border: 1px dashed var(--border-strong, var(--border));
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface-subtle);
+    font-size: 11px;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .file-drop input {
+    display: none;
+  }
+
+  .import-box {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface-subtle);
+    border: 1px solid var(--border);
+  }
+
+  .field-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+  }
+
+  .field-row input,
+  .field-row select {
+    width: 140px;
+    height: 24px;
+    font-size: 11px;
+    padding: 0 6px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+  }
+
+  .paste-details {
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  .paste-details summary {
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .paste-details textarea {
+    width: 100%;
+    margin: 6px 0;
+    padding: 6px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    box-sizing: border-box;
+  }
+
+  .err-banner {
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    background: rgba(239, 68, 68, 0.12);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    color: var(--danger, #dc2626);
+    font-size: 11px;
+  }
+</style>

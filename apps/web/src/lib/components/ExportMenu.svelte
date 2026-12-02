@@ -7,6 +7,7 @@
     parseSession,
   } from '@linkage-studio/core';
   import { studio } from '../state/studio.svelte.js';
+  import { inverse } from '../state/inverse.svelte.js';
   import { copyTextToClipboard, downloadBlob, downloadTextFile } from '../io/download.js';
 
   let open = $state(false);
@@ -37,7 +38,11 @@
   }
 
   function handleExportDXF() {
-    const dxf = exportMechanismDXF(studio.mechanism, studio.pose, studio.sweep);
+    const dxf = exportMechanismDXF(studio.mechanism, studio.pose, studio.sweep, {
+      target: inverse.target
+        ? { points: inverse.target.points, closed: inverse.target.closed }
+        : null,
+    });
     downloadTextFile(`${baseFilename()}.dxf`, dxf, 'application/dxf');
     studio.showNotice('Exported AutoCAD R12 DXF (1 unit = 1 mm)', 'success');
     open = false;

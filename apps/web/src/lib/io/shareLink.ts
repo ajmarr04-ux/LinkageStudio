@@ -1,4 +1,4 @@
-import { parseSession, type SessionDocument } from '@linkage-studio/core';
+import { parseSession, simplifyTargetPoints, type SessionDocument } from '@linkage-studio/core';
 
 export const MAX_SHARE_URL_BYTES = 8192;
 
@@ -25,9 +25,20 @@ function base64UrlToBytes(str: string): Uint8Array {
 
 /**
  * Compress a SessionDocument via native CompressionStream('deflate-raw') and base64url-encode it.
+ * Long target paths are simplified to <= 64 points before encoding per spec.
  */
 export async function encodeSessionToPayload(doc: SessionDocument): Promise<string> {
-  const jsonBytes = new TextEncoder().encode(JSON.stringify(doc));
+  const compactDoc: SessionDocument =
+    doc.target && doc.target.points.length > 64
+      ? {
+          ...doc,
+          target: {
+            ...doc.target,
+            points: simplifyTargetPoints(doc.target.points, 64),
+          },
+        }
+      : doc;
+  const jsonBytes = new TextEncoder().encode(JSON.stringify(compactDoc));
   const stream = new Blob([jsonBytes]).stream().pipeThrough(new CompressionStream('deflate-raw'));
   const buf = await new Response(stream).arrayBuffer();
   return bytesToBase64Url(new Uint8Array(buf));

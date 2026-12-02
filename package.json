@@ -5,12 +5,14 @@
   "packageManager": "pnpm@12.21.0",
   "scripts": {
     "dev": "pnpm --filter @linkage-studio/web dev",
-    "build": "pnpm --filter @linkage-studio/core build && pnpm --filter @linkage-studio/web build",
+    "build": "pnpm --filter @linkage-studio/core build && pnpm --filter @linkage-studio/synth build && pnpm --filter @linkage-studio/web build",
     "preview": "pnpm --filter @linkage-studio/web preview",
     "typecheck": "pnpm -r typecheck",
     "lint": "eslint .",
-    "test": "pnpm --filter @linkage-studio/core test",
+    "test": "pnpm --filter @linkage-studio/core test && pnpm --filter @linkage-studio/synth test",
     "test:e2e": "pnpm --filter @linkage-studio/web test:e2e",
+    "atlas:build": "node tools/atlas/build-atlas.mjs",
+    "bench": "pnpm --filter @linkage-studio/synth exec vitest run bench/profile.bench.test.ts",
     "check:size": "node scripts/check-bundle-size.mjs"
   },
   "devDependencies": {

@@ -2,26 +2,42 @@
   import { onMount } from 'svelte';
   import { TWO_PI } from '@linkage-studio/core';
   import { studio } from './lib/state/studio.svelte.js';
+  import { inverse } from './lib/state/inverse.svelte.js';
   import { parseSessionFromHash } from './lib/io/shareLink.js';
   import { loadAutosave, saveAutosave } from './lib/io/storage.js';
   import TopBar from './lib/components/TopBar.svelte';
   import LinkageCanvas from './lib/components/LinkageCanvas.svelte';
   import ParametersPanel from './lib/components/ParametersPanel.svelte';
   import DiagnosticsPanel from './lib/components/DiagnosticsPanel.svelte';
+  import InversePanel from './lib/components/inverse/InversePanel.svelte';
   import CrankStrip from './lib/components/CrankStrip.svelte';
 
   let hydrated = $state(false);
   let storageErrorShown = false;
+
+  const forwardTargetError = $derived.by(() => {
+    if (
+      studio.mode !== 'forward' ||
+      !studio.showTargetReference ||
+      studio.mechanism.type !== 'fourbar' ||
+      !inverse.target
+    ) {
+      return null;
+    }
+    return inverse.evaluateForwardReference(studio.mechanism.params);
+  });
 
   // Sync theme attribute on root element
   $effect(() => {
     document.documentElement.setAttribute('data-theme', studio.theme);
   });
 
-  // Debounced autosave to localStorage on every mechanism or unit change
+  // Debounced autosave to localStorage on every mechanism, unit, target, or constraint change
   $effect(() => {
     void studio.mechanism;
     void studio.unit;
+    void inverse.target;
+    void inverse.constraints;
     if (!hydrated) return;
 
     const timer = setTimeout(() => {
@@ -96,7 +112,7 @@
     };
     window.addEventListener('hashchange', onHashChange);
 
-    // 2. Global keyboard shortcuts (Space, Left/Right, Ctrl+Z/Shift+Z, F, G)
+    // 2. Global keyboard shortcuts (Space, Left/Right, Ctrl+Z/Shift+Z, F, G, 1/2)
     function handleKeydown(e: KeyboardEvent) {
       const tag = (e.target as HTMLElement | null)?.tagName;
       const isEditingText = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
@@ -126,6 +142,12 @@
       } else if (e.key.toLowerCase() === 'g') {
         e.preventDefault();
         studio.gridSnap = !studio.gridSnap;
+      } else if (e.key === '1') {
+        e.preventDefault();
+        studio.setMode('forward');
+      } else if (e.key === '2') {
+        e.preventDefault();
+        studio.setMode('inverse');
       }
     }
 
@@ -141,40 +163,61 @@
   <TopBar />
   <LinkageCanvas />
 
-  <aside class="right-panel" aria-label="Mechanism inspector">
-    <div class="panel-tabs" role="tablist">
-      <button
-        type="button"
-        role="tab"
-        id="tab-parameters"
-        aria-selected={studio.activeTab === 'parameters'}
-        class:active={studio.activeTab === 'parameters'}
-        onclick={() => (studio.activeTab = 'parameters')}
-      >
-        Parameters
-      </button>
-      <button
-        type="button"
-        role="tab"
-        id="tab-diagnostics"
-        aria-selected={studio.activeTab === 'diagnostics'}
-        class:active={studio.activeTab === 'diagnostics'}
-        onclick={() => (studio.activeTab = 'diagnostics')}
-      >
-        Diagnostics
-        {#if studio.diagnostics.transmissionAngle.warning || !studio.diagnostics.fullRotation}
-          <span class="tab-dot" title="Diagnostic attention item"></span>
-        {/if}
-      </button>
-    </div>
+  <aside class="right-panel" aria-label={studio.mode === 'forward' ? 'Mechanism inspector' : 'Inverse synthesis panel'}>
+    {#if studio.mode === 'forward'}
+      <div class="panel-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          id="tab-parameters"
+          aria-selected={studio.activeTab === 'parameters'}
+          class:active={studio.activeTab === 'parameters'}
+          onclick={() => (studio.activeTab = 'parameters')}
+        >
+          Parameters
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="tab-diagnostics"
+          aria-selected={studio.activeTab === 'diagnostics'}
+          class:active={studio.activeTab === 'diagnostics'}
+          onclick={() => (studio.activeTab = 'diagnostics')}
+        >
+          Diagnostics
+          {#if studio.diagnostics.transmissionAngle.warning || !studio.diagnostics.fullRotation}
+            <span class="tab-dot" title="Diagnostic attention item"></span>
+          {/if}
+        </button>
+      </div>
 
-    <div class="panel-scroll" role="tabpanel">
-      {#if studio.activeTab === 'parameters'}
-        <ParametersPanel />
-      {:else}
-        <DiagnosticsPanel />
+      {#if forwardTargetError}
+        <div class="target-ref-bar" id="forward-target-error">
+          <span>
+            Target RMS: <strong>{forwardTargetError.rmsMm.toFixed(2)} mm</strong>
+            ({forwardTargetError.rmsPercent.toFixed(2)}%) · Max {forwardTargetError.maxMm.toFixed(2)} mm
+          </span>
+          <button
+            type="button"
+            class="ref-hide-btn"
+            onclick={() => (studio.showTargetReference = false)}
+            title="Hide target overlay in Forward mode"
+          >
+            Hide
+          </button>
+        </div>
       {/if}
-    </div>
+
+      <div class="panel-scroll" role="tabpanel">
+        {#if studio.activeTab === 'parameters'}
+          <ParametersPanel />
+        {:else}
+          <DiagnosticsPanel />
+        {/if}
+      </div>
+    {:else}
+      <InversePanel />
+    {/if}
   </aside>
 
   <CrankStrip />
@@ -225,6 +268,28 @@
     height: 6px;
     border-radius: 50%;
     background: var(--warning);
+  }
+
+  .target-ref-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 12px;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    background: rgba(16, 185, 129, 0.1);
+    border-bottom: 1px solid var(--border);
+    color: var(--text-primary);
+  }
+
+  .ref-hide-btn {
+    padding: 2px 6px;
+    font-size: 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
   }
 
   .toast {
