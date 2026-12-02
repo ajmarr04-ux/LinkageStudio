@@ -384,13 +384,32 @@ export type SessionMechanism =
       theta0: number;
     };
 
+export type CrankDirection = 'either' | 'ccw' | 'cw';
+export type GroundPivotId = 'O2' | 'O4' | 'O6';
+
+export type PivotConstraint =
+  | { kind: 'region'; box: Bounds2D }
+  | { kind: 'fixed'; point: Vec2 };
+
+export type SessionPivotConstraint =
+  | { kind: 'region'; box: [Vec2, Vec2] }
+  | { kind: 'fixed'; point: Vec2 };
+
 export interface SessionConstraints {
   fullRotation?: boolean;
+  crankDirection?: CrankDirection;
   minLinkLength?: number;
   maxLinkLength?: number | null;
   maxLengthRatio?: number;
   minTransmissionAngleDeg?: number;
+  minTransmissionAngleHard?: boolean;
   boundingBox?: [Vec2, Vec2] | null;
+  timingHard?: boolean;
+  timingToleranceMm?: number;
+  lockTheta0?: boolean;
+  theta0Deg?: number;
+  precisionToleranceMm?: number;
+  pivotConstraints?: Partial<Record<GroundPivotId, SessionPivotConstraint>>;
 }
 
 export interface SessionTarget {

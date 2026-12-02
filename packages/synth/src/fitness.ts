@@ -1,17 +1,30 @@
 import {
   createErrorScratch,
+  degToRad,
   evaluateClosedCurveError,
+  evaluateOpenCurveError,
+  evaluatePrecisionPointsError,
+  evaluateTimedCurveError,
+  extractTimedPins,
   isFourBarCrankGrashofFast,
   radToDeg,
   resampleFloat64CurveArcLength,
+  solveFourBarPointFast,
+  solveStephenson3PointFast,
+  solveWatt2PointFast,
   sweepFourBarFast,
+  sweepStephenson3Fast,
+  sweepWatt2Fast,
   type Branch,
   type ErrorScratch,
   type FastFourBarSweepOut,
+  type MechanismType,
   type ResampledTarget,
+  type TargetPath,
   type TargetPlacement,
+  type TimedPin,
 } from '@linkage-studio/core';
-import { computeBoxViolation } from './constraints.js';
+import { computeBoxViolation, computePivotViolation, dimForMechanismType } from './constraints.js';
 import type { SynthesisConstraints } from './types.js';
 
 export interface FitnessResult {
@@ -22,7 +35,7 @@ export interface FitnessResult {
   rmsMm: number;
   /** Objective = rmsMm + softPenalty (used to compare feasible solutions) */
   objective: number;
-  /** Minimum transmission angle in radians */
+  /** Minimum transmission angle in radians (worst across all loops) */
   minMuRad: number;
   /** Longest/shortest link length ratio */
   lengthRatio: number;
@@ -31,6 +44,9 @@ export interface FitnessResult {
   minY: number;
   maxY: number;
   matchedScale: number;
+  theta0Rad: number;
+  timingMaxMm: number;
+  precisionMaxMm: number;
 }
 
 /**
@@ -51,24 +67,41 @@ export function isBetterDeb(a: FitnessResult, b: FitnessResult): boolean {
   return a.objective < b.objective;
 }
 
-export class FourBarEvaluator {
+export class MechanismEvaluator {
+  readonly mechanismType: MechanismType;
+  readonly dim: number;
   readonly target: ResampledTarget;
+  readonly rawTarget: TargetPath | null;
   readonly placement: TargetPlacement;
   readonly constraints: SynthesisConstraints;
   readonly scratch: ErrorScratch;
+  readonly timedPins: TimedPin[];
+  readonly precisionPoints: Array<{ x: number; y: number }>;
+  readonly hasPath: boolean;
   private readonly sweepOut: FastFourBarSweepOut;
+  private readonly ptScratch = new Float64Array(2);
   evaluations = 0;
 
   constructor(
+    mechanismType: MechanismType,
     target: ResampledTarget,
     placement: TargetPlacement,
     constraints: SynthesisConstraints,
     sweepSamples = 256,
+    rawTarget: TargetPath | null = null,
   ) {
+    this.mechanismType = mechanismType;
+    this.dim = dimForMechanismType(mechanismType);
     this.target = target;
+    this.rawTarget = rawTarget;
     this.placement = placement;
     this.constraints = constraints;
-    this.scratch = createErrorScratch(target.n, sweepSamples);
+    this.scratch = createErrorScratch(Math.max(128, target.n), sweepSamples);
+    this.timedPins = rawTarget ? extractTimedPins(rawTarget) : [];
+    this.precisionPoints = rawTarget?.precision
+      ? rawTarget.precision.map((p) => ({ x: p.point[0], y: p.point[1] }))
+      : [];
+    this.hasPath = rawTarget ? rawTarget.points.length >= 2 : true;
     this.sweepOut = {
       assembled: false,
       assembledCount: 0,
@@ -81,62 +114,124 @@ export class FourBarEvaluator {
   }
 
   /**
-   * Evaluate a 9D 4-bar parameter vector into `out` with zero heap allocations.
+   * Evaluate a D-dimensional mechanism parameter vector into `out`.
    */
-  evaluate(v: Float64Array, branch: Branch, out: FitnessResult): void {
+  evaluate(v: Float64Array, branches: readonly Branch[], out: FitnessResult): void {
     this.evaluations++;
+    const type = this.mechanismType;
+    const c = this.constraints;
+    const lMin = c.minLinkLength;
+    const lMax = c.maxLinkLength;
+    const box = c.boundingBox;
+    const pc = c.pivotConstraints ?? {};
+
+    let violation = 0;
+
+    // Extract Loop 1 geometry (common to all 3 types)
     const o2x = v[0]!;
     const o2y = v[1]!;
     const o4x = v[2]!;
     const o4y = v[3]!;
-    const a = v[4]!;
-    const b = v[5]!;
-    const c = v[6]!;
-    const pu = v[7]!;
-    const pv = v[8]!;
-
-    const d = Math.hypot(o4x - o2x, o4y - o2y);
-    const pDist = Math.hypot(pu, pv);
-    const lMin = this.constraints.minLinkLength;
-    const lMax = this.constraints.maxLinkLength;
+    const is6 = type !== 'fourbar';
+    const o6x = is6 ? v[4]! : 0;
+    const o6y = is6 ? v[5]! : 0;
+    const a = is6 ? v[6]! : v[4]!;
+    const b = is6 ? v[7]! : v[5]!;
+    const cLen = is6 ? v[8]! : v[6]!;
+    const d1 = Math.hypot(o4x - o2x, o4y - o2y);
 
     // 1. Cheap hard constraint pre-checks (no trig!)
-    let violation = 0;
-
-    if (d < lMin) violation += lMin - d;
+    if (d1 < lMin) violation += lMin - d1;
     if (a < lMin) violation += lMin - a;
     if (b < lMin) violation += lMin - b;
-    if (c < lMin) violation += lMin - c;
+    if (cLen < lMin) violation += lMin - cLen;
 
-    if (lMax !== null) {
-      if (d > lMax) violation += d - lMax;
-      if (a > lMax) violation += a - lMax;
-      if (b > lMax) violation += b - lMax;
-      if (c > lMax) violation += c - lMax;
-      if (pDist > lMax) violation += pDist - lMax;
+    let minBar = Math.min(d1, a, b, cLen);
+    let maxBar = Math.max(d1, a, b, cLen);
+
+    if (is6) {
+      const drvU = v[9]!;
+      const drvV = v[10]!;
+      const l2a = v[11]!;
+      const l2b = v[12]!;
+      const pu = v[13]!;
+      const pv = v[14]!;
+      const drvDist = Math.hypot(drvU, drvV);
+      const pDist = Math.hypot(pu, pv);
+      const d46 = Math.hypot(o6x - o4x, o6y - o4y);
+      const d26 = Math.hypot(o6x - o2x, o6y - o2y);
+
+      if (l2a < lMin) violation += lMin - l2a;
+      if (l2b < lMin) violation += lMin - l2b;
+      if (d46 < lMin) violation += lMin - d46;
+
+      minBar = Math.min(minBar, l2a, l2b);
+      maxBar = Math.max(maxBar, l2a, l2b, d46, d26);
+
+      if (lMax !== null) {
+        if (d1 > lMax) violation += d1 - lMax;
+        if (a > lMax) violation += a - lMax;
+        if (b > lMax) violation += b - lMax;
+        if (cLen > lMax) violation += cLen - lMax;
+        if (l2a > lMax) violation += l2a - lMax;
+        if (l2b > lMax) violation += l2b - lMax;
+        if (drvDist > lMax) violation += drvDist - lMax;
+        if (pDist > lMax) violation += pDist - lMax;
+      }
+
+      violation += computePivotViolation(o2x, o2y, pc.O2);
+      violation += computePivotViolation(o4x, o4y, pc.O4);
+      violation += computePivotViolation(o6x, o6y, pc.O6);
+
+      if (box !== null) {
+        if (o2x < box.minX) violation += box.minX - o2x;
+        if (o2x > box.maxX) violation += o2x - box.maxX;
+        if (o2y < box.minY) violation += box.minY - o2y;
+        if (o2y > box.maxY) violation += o2y - box.maxY;
+        if (o4x < box.minX) violation += box.minX - o4x;
+        if (o4x > box.maxX) violation += o4x - box.maxX;
+        if (o4y < box.minY) violation += box.minY - o4y;
+        if (o4y > box.maxY) violation += o4y - box.maxY;
+        if (o6x < box.minX) violation += box.minX - o6x;
+        if (o6x > box.maxX) violation += o6x - box.maxX;
+        if (o6y < box.minY) violation += box.minY - o6y;
+        if (o6y > box.maxY) violation += o6y - box.maxY;
+      }
+    } else {
+      const pu = v[7]!;
+      const pv = v[8]!;
+      const pDist = Math.hypot(pu, pv);
+      if (lMax !== null) {
+        if (d1 > lMax) violation += d1 - lMax;
+        if (a > lMax) violation += a - lMax;
+        if (b > lMax) violation += b - lMax;
+        if (cLen > lMax) violation += cLen - lMax;
+        if (pDist > lMax) violation += pDist - lMax;
+      }
+      violation += computePivotViolation(o2x, o2y, pc.O2);
+      violation += computePivotViolation(o4x, o4y, pc.O4);
+
+      if (box !== null) {
+        if (o2x < box.minX) violation += box.minX - o2x;
+        if (o2x > box.maxX) violation += o2x - box.maxX;
+        if (o2y < box.minY) violation += box.minY - o2y;
+        if (o2y > box.maxY) violation += o2y - box.maxY;
+        if (o4x < box.minX) violation += box.minX - o4x;
+        if (o4x > box.maxX) violation += o4x - box.maxX;
+        if (o4y < box.minY) violation += box.minY - o4y;
+        if (o4y > box.maxY) violation += o4y - box.maxY;
+      }
     }
 
-    // Pivot box pre-check
-    const box = this.constraints.boundingBox;
-    if (box !== null) {
-      if (o2x < box.minX) violation += box.minX - o2x;
-      if (o2x > box.maxX) violation += o2x - box.maxX;
-      if (o2y < box.minY) violation += box.minY - o2y;
-      if (o2y > box.maxY) violation += o2y - box.maxY;
-      if (o4x < box.minX) violation += box.minX - o4x;
-      if (o4x > box.maxX) violation += o4x - box.maxX;
-      if (o4y < box.minY) violation += box.minY - o4y;
-      if (o4y > box.maxY) violation += o4y - box.maxY;
-    }
+    const lengthRatio = maxBar / Math.max(minBar, 1e-6);
 
-    // Grashof pre-check for full crank rotation
-    if (this.constraints.fullRotation && !isFourBarCrankGrashofFast(d, a, b, c)) {
-      const s = Math.min(d, a, b, c);
-      const l = Math.max(d, a, b, c);
-      const sum = d + a + b + c;
-      // Continuous violation measure to guide DE back into Grashof region
+    // Loop 1 Grashof pre-check for full crank rotation
+    if (c.fullRotation && !isFourBarCrankGrashofFast(d1, a, b, cLen)) {
+      const s = Math.min(d1, a, b, cLen);
+      const l = Math.max(d1, a, b, cLen);
+      const sum = d1 + a + b + cLen;
       const grashofExcess = Math.max(0, 2 * (s + l) - sum);
-      const shortestPenalty = s !== a && s !== d ? Math.min(a, d) - s : 0;
+      const shortestPenalty = s !== a && s !== d1 ? Math.min(a, d1) - s : 0;
       violation += 10 + grashofExcess + shortestPenalty;
 
       out.feasible = false;
@@ -144,37 +239,92 @@ export class FourBarEvaluator {
       out.rmsMm = 1e6;
       out.objective = 1e6;
       out.minMuRad = 0;
-      out.lengthRatio = l / Math.max(s, 1e-6);
-      out.minX = Math.min(o2x, o4x);
-      out.maxX = Math.max(o2x, o4x);
-      out.minY = Math.min(o2y, o4y);
-      out.maxY = Math.max(o2y, o4y);
+      out.lengthRatio = lengthRatio;
+      out.minX = is6 ? Math.min(o2x, o4x, o6x) : Math.min(o2x, o4x);
+      out.maxX = is6 ? Math.max(o2x, o4x, o6x) : Math.max(o2x, o4x);
+      out.minY = is6 ? Math.min(o2y, o4y, o6y) : Math.min(o2y, o4y);
+      out.maxY = is6 ? Math.max(o2y, o4y, o6y) : Math.max(o2y, o4y);
       out.matchedScale = 1;
+      out.theta0Rad = 0;
+      out.timingMaxMm = 0;
+      out.precisionMaxMm = 0;
       return;
     }
 
-    // 2. Fast 256-sample sweep (aborts at first unassembled sample when fullRotation is on)
-    const assembled = sweepFourBarFast(
-      o2x,
-      o2y,
-      o4x,
-      o4y,
-      a,
-      b,
-      c,
-      pu,
-      pv,
-      branch,
-      this.scratch.sweepCount,
-      this.scratch.sweepPx,
-      this.scratch.sweepPy,
-      this.sweepOut,
-      this.constraints.fullRotation,
-    );
+    // 2. Fast 256-sample sweep
+    const b1: Branch = branches[0] ?? 1;
+    const b2: Branch = branches[1] ?? 1;
+    let assembled = false;
 
-    const sLen = Math.min(d, a, b, c);
-    const lLen = Math.max(d, a, b, c);
-    const lengthRatio = lLen / Math.max(sLen, 1e-6);
+    if (type === 'fourbar') {
+      assembled = sweepFourBarFast(
+        o2x,
+        o2y,
+        o4x,
+        o4y,
+        a,
+        b,
+        cLen,
+        v[7]!,
+        v[8]!,
+        b1,
+        this.scratch.sweepCount,
+        this.scratch.sweepPx,
+        this.scratch.sweepPy,
+        this.sweepOut,
+        c.fullRotation,
+      );
+    } else if (type === 'watt2') {
+      assembled = sweepWatt2Fast(
+        o2x,
+        o2y,
+        o4x,
+        o4y,
+        o6x,
+        o6y,
+        a,
+        b,
+        cLen,
+        v[9]!,
+        v[10]!,
+        v[11]!,
+        v[12]!,
+        v[13]!,
+        v[14]!,
+        b1,
+        b2,
+        this.scratch.sweepCount,
+        this.scratch.sweepPx,
+        this.scratch.sweepPy,
+        this.sweepOut,
+        c.fullRotation,
+      );
+    } else {
+      assembled = sweepStephenson3Fast(
+        o2x,
+        o2y,
+        o4x,
+        o4y,
+        o6x,
+        o6y,
+        a,
+        b,
+        cLen,
+        v[9]!,
+        v[10]!,
+        v[11]!,
+        v[12]!,
+        v[13]!,
+        v[14]!,
+        b1,
+        b2,
+        this.scratch.sweepCount,
+        this.scratch.sweepPx,
+        this.scratch.sweepPy,
+        this.sweepOut,
+        c.fullRotation,
+      );
+    }
 
     if (!assembled) {
       const fracMissing = 1 - this.sweepOut.assembledCount / this.scratch.sweepCount;
@@ -190,67 +340,188 @@ export class FourBarEvaluator {
       out.minY = this.sweepOut.minY;
       out.maxY = this.sweepOut.maxY;
       out.matchedScale = 1;
+      out.theta0Rad = 0;
+      out.timingMaxMm = 0;
+      out.precisionMaxMm = 0;
       return;
     }
 
-    // 3. Mechanism bounding box check over full cycle
+    // 3. Full-cycle bounding box check
     if (box !== null) {
-      const boxViol = computeBoxViolation(
+      violation += computeBoxViolation(
         this.sweepOut.minX,
         this.sweepOut.maxX,
         this.sweepOut.minY,
         this.sweepOut.maxY,
         box,
       );
-      violation += boxViol;
     }
 
-    // 4. Arc-length resample & closed curve FFT error
-    resampleFloat64CurveArcLength(
-      this.scratch.sweepPx,
-      this.scratch.sweepPy,
-      this.scratch.sweepCount,
-      this.target.n,
-      true,
-      this.scratch.resX,
-      this.scratch.resY,
-      this.scratch.cumLen,
-    );
-
-    const err = evaluateClosedCurveError(
-      this.scratch.resX,
-      this.scratch.resY,
-      this.target,
-      this.placement,
-      this.scratch,
-      false,
-    );
-
-    // 5. Soft penalties (length ratio & min transmission angle)
-    let softPenalty = 0;
-    const scaleRef = this.target.diagonal * 0.01; // 1% of target diagonal
-
-    if (lengthRatio > this.constraints.maxLengthRatio) {
-      softPenalty += scaleRef * 0.5 * (lengthRatio - this.constraints.maxLengthRatio);
-    }
-
+    // 4. Transmission angle (hard or soft)
     const minMuDeg = radToDeg(this.sweepOut.minMu);
-    if (minMuDeg < this.constraints.minTransmissionAngleDeg) {
-      const deficit = this.constraints.minTransmissionAngleDeg - minMuDeg;
-      softPenalty += scaleRef * 0.25 * deficit;
+    let softPenalty = 0;
+    const scaleRef = this.target.diagonal * 0.01;
+    if (minMuDeg < c.minTransmissionAngleDeg) {
+      const deficit = c.minTransmissionAngleDeg - minMuDeg;
+      if (c.minTransmissionAngleHard) {
+        violation += deficit;
+      } else {
+        softPenalty += scaleRef * 0.25 * deficit;
+      }
+    }
+
+    if (lengthRatio > c.maxLengthRatio) {
+      softPenalty += scaleRef * 0.5 * (lengthRatio - c.maxLengthRatio);
+    }
+
+    // 5. Fit error: path (closed or open) + timing pins + ordered precision points
+    let rmsMm = 0;
+    let matchedScale = 1;
+    let theta0Rad = c.lockTheta0 ? degToRad(c.theta0Deg) : 0;
+    let timingMaxMm = 0;
+    let precisionMaxMm = 0;
+
+    if (this.hasPath) {
+      if (this.target.closed) {
+        resampleFloat64CurveArcLength(
+          this.scratch.sweepPx,
+          this.scratch.sweepPy,
+          this.scratch.sweepCount,
+          this.target.n,
+          true,
+          this.scratch.resX,
+          this.scratch.resY,
+          this.scratch.cumLen,
+        );
+        const err = evaluateClosedCurveError(
+          this.scratch.resX,
+          this.scratch.resY,
+          this.target,
+          this.placement,
+          this.scratch,
+          false,
+          c.crankDirection,
+        );
+        rmsMm = err.rmsMm;
+        matchedScale = err.scale;
+      } else {
+        const err = evaluateOpenCurveError(
+          this.scratch.sweepPx,
+          this.scratch.sweepPy,
+          this.scratch.sweepCount,
+          this.target,
+          this.placement,
+          this.scratch,
+          false,
+          c.crankDirection,
+        );
+        rmsMm = err.rmsMm;
+        matchedScale = err.scale;
+      }
+    }
+
+    if (this.timedPins.length > 0) {
+      const solvePt = (th: number, ptOut: Float64Array): boolean => {
+        if (type === 'fourbar') {
+          return solveFourBarPointFast(o2x, o2y, o4x, o4y, a, b, cLen, v[7]!, v[8]!, b1, th, ptOut);
+        }
+        if (type === 'watt2') {
+          return solveWatt2PointFast(
+            o2x, o2y, o4x, o4y, o6x, o6y, a, b, cLen,
+            v[9]!, v[10]!, v[11]!, v[12]!, v[13]!, v[14]!, b1, b2, th, ptOut,
+          );
+        }
+        return solveStephenson3PointFast(
+          o2x, o2y, o4x, o4y, o6x, o6y, a, b, cLen,
+          v[9]!, v[10]!, v[11]!, v[12]!, v[13]!, v[14]!, b1, b2, th, ptOut,
+        );
+      };
+
+      const timedRes = evaluateTimedCurveError(
+        this.timedPins,
+        solvePt,
+        c.crankDirection,
+        c.lockTheta0,
+        degToRad(c.theta0Deg),
+        c.timingToleranceMm,
+        this.ptScratch,
+      );
+
+      if (!timedRes.assembled) {
+        violation += 20;
+      } else {
+        theta0Rad = timedRes.theta0Rad;
+        timingMaxMm = timedRes.maxMm;
+        if (c.timingHard) {
+          violation += timedRes.violationMm;
+        } else {
+          softPenalty += timedRes.rmsMm * 1.5;
+        }
+        if (!this.hasPath || this.timedPins.length >= 16) {
+          rmsMm = timedRes.rmsMm;
+        } else {
+          // Partial timing alongside a path: include timing RMS in objective so feasible points improve smoothly
+          rmsMm = Math.hypot(rmsMm, timedRes.rmsMm * 0.5);
+        }
+      }
+    }
+
+    if (this.precisionPoints.length > 0) {
+      const precRes = evaluatePrecisionPointsError(
+        this.precisionPoints,
+        this.scratch.sweepPx,
+        this.scratch.sweepPy,
+        this.scratch.sweepCount,
+        c.crankDirection,
+        c.precisionToleranceMm,
+      );
+      precisionMaxMm = precRes.maxMm;
+      violation += precRes.violationMm;
+      if (!this.hasPath && this.timedPins.length === 0) {
+        rmsMm = precRes.rmsMm;
+      }
     }
 
     out.feasible = violation <= 1e-9;
     out.violation = violation;
-    out.rmsMm = err.rmsMm;
-    out.objective = err.rmsMm + softPenalty;
+    out.rmsMm = rmsMm;
+    out.objective = rmsMm + softPenalty;
     out.minMuRad = this.sweepOut.minMu;
     out.lengthRatio = lengthRatio;
     out.minX = this.sweepOut.minX;
     out.maxX = this.sweepOut.maxX;
     out.minY = this.sweepOut.minY;
     out.maxY = this.sweepOut.maxY;
-    out.matchedScale = err.scale;
+    out.matchedScale = matchedScale;
+    out.theta0Rad = theta0Rad;
+    out.timingMaxMm = timingMaxMm;
+    out.precisionMaxMm = precisionMaxMm;
+  }
+}
+
+/**
+ * Backward-compatible 4-bar evaluator wrapper.
+ */
+export class FourBarEvaluator extends MechanismEvaluator {
+  private readonly singleBranch: [Branch] = [1];
+
+  constructor(
+    target: ResampledTarget,
+    placement: TargetPlacement,
+    constraints: SynthesisConstraints,
+    sweepSamples = 256,
+    rawTarget: TargetPath | null = null,
+  ) {
+    super('fourbar', target, placement, constraints, sweepSamples, rawTarget);
+  }
+
+  override evaluate(v: Float64Array, branch: Branch | readonly Branch[], out: FitnessResult): void {
+    if (typeof branch === 'number') {
+      this.singleBranch[0] = branch;
+      super.evaluate(v, this.singleBranch, out);
+    } else {
+      super.evaluate(v, branch, out);
+    }
   }
 }
 
@@ -267,6 +538,9 @@ export function createEmptyFitness(): FitnessResult {
     minY: 0,
     maxY: 0,
     matchedScale: 1,
+    theta0Rad: 0,
+    timingMaxMm: 0,
+    precisionMaxMm: 0,
   };
 }
 
@@ -282,4 +556,7 @@ export function copyFitness(src: FitnessResult, dst: FitnessResult): void {
   dst.minY = src.minY;
   dst.maxY = src.maxY;
   dst.matchedScale = src.matchedScale;
+  dst.theta0Rad = src.theta0Rad;
+  dst.timingMaxMm = src.timingMaxMm;
+  dst.precisionMaxMm = src.precisionMaxMm;
 }

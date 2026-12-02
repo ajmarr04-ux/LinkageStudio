@@ -5,6 +5,7 @@
     solveMechanismPose,
     sweepMechanism,
     type Bounds2D,
+    type GroundPivotId,
     type MechanismConfig,
     type Vec2,
   } from '@linkage-studio/core';
@@ -19,6 +20,7 @@
   } from '../canvas/renderer.js';
   import {
     hitTestBoxHandle,
+    hitTestPrecisionPoint,
     hitTestSplineControlPoint,
     renderInverseOverlay,
     type BoxHandle,
@@ -39,11 +41,14 @@
   // Inverse mode interaction state
   let hoveredControlIdx = $state<number | null>(null);
   let draggingControlIdx = $state<number | null>(null);
+  let draggingPrecisionIdx = $state<number | null>(null);
   let drawingFreehand = $state(false);
   let movingTarget = $state(false);
   let moveTargetLastWorld: Vec2 = [0, 0];
   let draggingBoxHandle = $state<BoxHandle | null>(null);
   let drawingBoxAnchor: Vec2 | null = null;
+  let drawingPivotId: GroundPivotId | null = null;
+  let drawingPivotAnchor: Vec2 | null = null;
 
   let dirty = true;
   let rafId: number | null = null;
@@ -51,10 +56,10 @@
 
   const jointIds = $derived(getMechanismTopology(studio.mechanism.type).allJoints);
 
-  // Active preview mechanism in Inverse mode (when a candidate or cognate is selected)
+  // Active preview mechanism in Inverse mode (supports 4-bar, Watt II, Stephenson III, and cognates)
   const inversePreviewMech = $derived.by<MechanismConfig | null>(() => {
-    if (studio.mode !== 'inverse' || !inverse.activePreviewParams) return null;
-    return { type: 'fourbar', params: inverse.activePreviewParams };
+    if (studio.mode !== 'inverse' || !inverse.activePreviewMechanism) return null;
+    return inverse.activePreviewMechanism;
   });
 
   const inversePreviewSweep = $derived.by(() => {
@@ -132,6 +137,7 @@
       showReferenceInForward: studio.showTargetReference,
       freehandDraft: inverse.freehandDraft,
       boundingBox: inverse.constraints.boundingBox,
+      pivotConstraints: inverse.constraints.pivotConstraints,
       deviations: inverse.selectedCandidate?.deviations ?? null,
       showDeviationOverlay: inverse.showDeviationOverlay,
       hoveredControlIdx,
@@ -207,11 +213,12 @@
     void inverse.freehandDraft;
     void inverse.constraints;
     void inverse.selectedCandidate;
-    void inverse.activePreviewParams;
+    void inverse.activePreviewMechanism;
     void inverse.showDeviationOverlay;
     void inverse.targetTool;
     void hoveredControlIdx;
     void draggingControlIdx;
+    void draggingPrecisionIdx;
     void camera;
     void width;
     void height;
@@ -269,6 +276,19 @@
   function handleContextMenu(e: MouseEvent) {
     if (studio.mode !== 'inverse' || !canvasEl) return;
     const [sx, sy] = getPointerCanvasCoords(e);
+    const precIdx = hitTestPrecisionPoint(
+      sx,
+      sy,
+      inverse.target?.precision,
+      camera,
+      width,
+      height,
+    );
+    if (precIdx !== null) {
+      e.preventDefault();
+      inverse.removePrecisionPoint(precIdx);
+      return;
+    }
     const ctrlIdx = hitTestSplineControlPoint(
       sx,
       sy,
@@ -317,6 +337,50 @@
           width: 1,
           height: 1,
         });
+        canvasEl.setPointerCapture(e.pointerId);
+        return;
+      }
+
+      // 2b. Pivot region draw tool (O2, O4, O6)
+      if (
+        inverse.targetTool === 'pivot-O2' ||
+        inverse.targetTool === 'pivot-O4' ||
+        inverse.targetTool === 'pivot-O6'
+      ) {
+        const pid = inverse.targetTool.slice(6) as GroundPivotId;
+        drawingPivotId = pid;
+        drawingPivotAnchor = [wx, wy];
+        inverse.setPivotConstraint(pid, {
+          kind: 'region',
+          box: { minX: wx, maxX: wx + 1, minY: wy, maxY: wy + 1, width: 1, height: 1 },
+        });
+        canvasEl.setPointerCapture(e.pointerId);
+        return;
+      }
+
+      // 2c. Timing pin tool
+      if (inverse.targetTool === 'timing') {
+        inverse.addTimingPinAtPoint([wx, wy]);
+        return;
+      }
+
+      // 2d. Precision point tool (drag existing or place new)
+      const precIdx = hitTestPrecisionPoint(
+        sx,
+        sy,
+        inverse.target?.precision,
+        camera,
+        width,
+        height,
+      );
+      if (precIdx !== null) {
+        draggingPrecisionIdx = precIdx;
+        canvasEl.setPointerCapture(e.pointerId);
+        return;
+      }
+      if (inverse.targetTool === 'precision') {
+        inverse.addPrecisionPoint([wx, wy]);
+        draggingPrecisionIdx = (inverse.target?.precision?.length ?? 1) - 1;
         canvasEl.setPointerCapture(e.pointerId);
         return;
       }
@@ -432,6 +496,23 @@
         return;
       }
 
+      if (drawingPivotId && drawingPivotAnchor) {
+        const minX = Math.min(drawingPivotAnchor[0], wx);
+        const maxX = Math.max(drawingPivotAnchor[0], wx);
+        const minY = Math.min(drawingPivotAnchor[1], wy);
+        const maxY = Math.max(drawingPivotAnchor[1], wy);
+        inverse.setPivotConstraint(drawingPivotId, {
+          kind: 'region',
+          box: { minX, maxX, minY, maxY, width: maxX - minX, height: maxY - minY },
+        });
+        return;
+      }
+
+      if (draggingPrecisionIdx !== null) {
+        inverse.movePrecisionPoint(draggingPrecisionIdx, [wx, wy]);
+        return;
+      }
+
       if (drawingFreehand) {
         const prev = inverse.freehandDraft[inverse.freehandDraft.length - 1];
         if (!prev || Math.hypot(wx - prev[0], wy - prev[1]) > 1.2 / Math.max(camera.zoom, 0.5)) {
@@ -491,6 +572,9 @@
     if (draggingControlIdx !== null) {
       draggingControlIdx = null;
     }
+    if (draggingPrecisionIdx !== null) {
+      draggingPrecisionIdx = null;
+    }
     if (drawingFreehand) {
       drawingFreehand = false;
       inverse.commitFreehandStroke(inverse.freehandDraft);
@@ -503,6 +587,11 @@
     }
     if (drawingBoxAnchor) {
       drawingBoxAnchor = null;
+      inverse.targetTool = 'spline';
+    }
+    if (drawingPivotId) {
+      drawingPivotId = null;
+      drawingPivotAnchor = null;
       inverse.targetTool = 'spline';
     }
     if (panning) {

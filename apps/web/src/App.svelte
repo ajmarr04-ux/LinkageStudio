@@ -16,15 +16,10 @@
   let storageErrorShown = false;
 
   const forwardTargetError = $derived.by(() => {
-    if (
-      studio.mode !== 'forward' ||
-      !studio.showTargetReference ||
-      studio.mechanism.type !== 'fourbar' ||
-      !inverse.target
-    ) {
+    if (studio.mode !== 'forward' || !studio.showTargetReference || !inverse.target) {
       return null;
     }
-    return inverse.evaluateForwardReference(studio.mechanism.params);
+    return inverse.evaluateForwardReferenceMechanism(studio.mechanism);
   });
 
   // Sync theme attribute on root element

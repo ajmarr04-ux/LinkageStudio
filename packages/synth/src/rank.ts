@@ -1,41 +1,57 @@
 import {
   computeCognates,
-  evaluateFourBarAgainstTarget,
+  evaluateMechanismAgainstTarget,
   radToDeg,
-  transformFourBar,
+  transformMechanism,
   type Branch,
   type FourBarParams,
+  type MechanismConfig,
   type ResampledTarget,
   type TargetPlacement,
 } from '@linkage-studio/core';
-import { FOURBAR_DIM, fourBarToVector, vectorToFourBar } from './constraints.js';
-import { createEmptyFitness, FourBarEvaluator, isBetterDeb, type FitnessResult } from './fitness.js';
+import {
+  branchesOfMechanism,
+  computePivotViolation,
+  fourBarToVector,
+  mechanismToVector,
+  vectorToMechanism,
+} from './constraints.js';
+import {
+  createEmptyFitness,
+  isBetterDeb,
+  MechanismEvaluator,
+  type FitnessResult,
+} from './fitness.js';
 import type { CandidateCognate, SynthesisCandidate, SynthesisConstraints } from './types.js';
 
 export interface RawCandidate {
   vector: Float64Array;
-  branch: Branch;
+  branches: Branch[];
   fitness: FitnessResult;
 }
 
 /**
- * Normalized parameter distance between two 4-bar vectors (0 = identical).
+ * Normalized parameter distance between two D-dimensional mechanism vectors (0 = identical).
  */
 export function normalizedParameterDistance(
   a: Float64Array,
-  branchA: Branch,
+  branchesA: readonly Branch[],
   b: Float64Array,
-  branchB: Branch,
+  branchesB: readonly Branch[],
   scaleRef: number,
 ): number {
-  if (branchA !== branchB) return 1;
+  if (a.length !== b.length || branchesA.length !== branchesB.length) return 1;
+  for (let i = 0; i < branchesA.length; i++) {
+    if (branchesA[i] !== branchesB[i]) return 1;
+  }
+  const dim = a.length;
   let sumSq = 0;
   const invScale = 1 / Math.max(scaleRef, 1);
-  for (let i = 0; i < FOURBAR_DIM; i++) {
+  for (let i = 0; i < dim; i++) {
     const d = (a[i]! - b[i]!) * invScale;
     sumSq += d * d;
   }
-  return Math.sqrt(sumSq / FOURBAR_DIM);
+  return Math.sqrt(sumSq / dim);
 }
 
 /**
@@ -58,7 +74,6 @@ export function rankAndDedupeRaw(
       }
       return x.fitness.rmsMm - y.fitness.rmsMm;
     }
-    // Feasible: rank by fit error, tie-break by min transmission angle (higher is better)
     const errDiff = x.fitness.rmsMm - y.fitness.rmsMm;
     if (Math.abs(errDiff) > Math.max(1e-4, scaleRef * 1e-4)) {
       return errDiff;
@@ -73,9 +88,9 @@ export function rankAndDedupeRaw(
       if (
         normalizedParameterDistance(
           cand.vector,
-          cand.branch,
+          cand.branches,
           existing.vector,
-          existing.branch,
+          existing.branches,
           scaleRef,
         ) < dedupeThreshold
       ) {
@@ -96,16 +111,17 @@ export function rankAndDedupeRaw(
  */
 export function evaluateCandidateCognates(
   params: FourBarParams,
-  evaluator: FourBarEvaluator,
+  evaluator: MechanismEvaluator,
   constraints: SynthesisConstraints,
 ): CandidateCognate[] {
   const cognates = computeCognates(params);
   const out: CandidateCognate[] = [];
   const fit = createEmptyFitness();
+  const pc = constraints.pivotConstraints ?? {};
 
   for (const cog of cognates) {
     const vec = fourBarToVector(cog);
-    evaluator.evaluate(vec, cog.branch, fit);
+    evaluator.evaluate(vec, [cog.branch], fit);
     const violations: string[] = [];
 
     const d = Math.hypot(cog.O4[0] - cog.O2[0], cog.O4[1] - cog.O2[1]);
@@ -133,12 +149,22 @@ export function evaluateCandidateCognates(
         violations.push('Exceeds bounding box');
       }
     }
+    if (computePivotViolation(cog.O2[0], cog.O2[1], pc.O2) > 1e-4) {
+      violations.push('O₂ outside pivot region');
+    }
+    if (computePivotViolation(cog.O4[0], cog.O4[1], pc.O4) > 1e-4) {
+      violations.push('O₄ outside pivot region');
+    }
+    const minMuDeg = radToDeg(fit.minMuRad);
+    if (constraints.minTransmissionAngleHard && minMuDeg < constraints.minTransmissionAngleDeg - 1e-3) {
+      violations.push(`Min μ = ${minMuDeg.toFixed(1)}° (< ${constraints.minTransmissionAngleDeg}°)`);
+    }
 
     out.push({
       params: cog,
       feasible: fit.feasible,
       violations,
-      minTransmissionAngleDeg: radToDeg(fit.minMuRad),
+      minTransmissionAngleDeg: minMuDeg,
       footprint: {
         minX: fit.minX,
         maxX: fit.maxX,
@@ -155,7 +181,7 @@ export function evaluateCandidateCognates(
 
 /**
  * Convert a RawCandidate into a full SynthesisCandidate with exact deviations,
- * optional similarity alignment (for free placement), soft-constraint badges, and cognates.
+ * optional similarity alignment (for free placement), soft-constraint badges, and cognates (for 4-bars).
  */
 export function finalizeCandidate(
   raw: RawCandidate,
@@ -163,47 +189,59 @@ export function finalizeCandidate(
   target: ResampledTarget,
   placement: TargetPlacement,
   constraints: SynthesisConstraints,
-  evaluator: FourBarEvaluator,
+  evaluator: MechanismEvaluator,
   includeCognates = true,
 ): SynthesisCandidate {
-  let params = vectorToFourBar(raw.vector, raw.branch, 0);
+  const mechType = evaluator.mechanismType;
+  let mech: MechanismConfig = vectorToMechanism(
+    mechType,
+    raw.vector,
+    raw.branches,
+    raw.fitness.theta0Rad,
+  );
 
-  // Evaluate with full deviation details
-  let detailed = evaluateFourBarAgainstTarget(params, target, placement, evaluator.scratch);
+  let detailed = evaluateMechanismAgainstTarget(
+    mech,
+    target,
+    placement,
+    evaluator.scratch,
+    constraints.crankDirection,
+  );
 
-  // If placement has free components and candidate assembled, transform linkage so it sits directly on target
   const anyFree =
     placement.position === 'free' ||
     placement.rotation === 'free' ||
     placement.scale === 'free';
   let matchedScale = detailed.error?.scale ?? 1;
 
-  if (anyFree && detailed.assembled && detailed.error) {
+  if (anyFree && detailed.assembled && detailed.error && evaluator.timedPins.length === 0) {
     const err = detailed.error;
-    // Transform linkage by optimal similarity if it does not break hard constraints
-    const transformed = transformFourBar(params, err.scale, err.rotRad, err.tx, err.ty);
-    const tVec = fourBarToVector(transformed);
+    const transformed = transformMechanism(mech, err.scale, err.rotRad, err.tx, err.ty);
+    const tVec = mechanismToVector(transformed);
     const tFit = createEmptyFitness();
-    evaluator.evaluate(tVec, transformed.branch, tFit);
+    evaluator.evaluate(tVec, branchesOfMechanism(transformed), tFit);
     if (!raw.fitness.feasible || tFit.feasible || isBetterDeb(tFit, raw.fitness)) {
-      params = transformed;
-      detailed = evaluateFourBarAgainstTarget(
-        params,
+      mech = transformed;
+      detailed = evaluateMechanismAgainstTarget(
+        mech,
         target,
         { position: 'fixed', rotation: 'fixed', scale: 'fixed' },
         evaluator.scratch,
+        constraints.crankDirection,
       );
       matchedScale = err.scale;
     }
   }
 
-  // Re-evaluate final params for exact constraint numbers
   const finalFit = createEmptyFitness();
-  evaluator.evaluate(fourBarToVector(params), params.branch, finalFit);
+  evaluator.evaluate(mechanismToVector(mech), branchesOfMechanism(mech), finalFit);
+
+  // Store recovered/locked theta0 on the returned mechanism params
+  mech.params.theta0 = finalFit.theta0Rad;
 
   const minMuDeg = radToDeg(detailed.minMu);
   const softViolations: string[] = [];
-  if (minMuDeg < constraints.minTransmissionAngleDeg) {
+  if (!constraints.minTransmissionAngleHard && minMuDeg < constraints.minTransmissionAngleDeg) {
     softViolations.push(
       `Min μ = ${minMuDeg.toFixed(1)}° (< ${constraints.minTransmissionAngleDeg}°)`,
     );
@@ -213,16 +251,28 @@ export function finalizeCandidate(
       `Link ratio ${finalFit.lengthRatio.toFixed(1)}× (> ${constraints.maxLengthRatio}×)`,
     );
   }
+  if (!constraints.timingHard && evaluator.timedPins.length > 0 && finalFit.timingMaxMm > constraints.timingToleranceMm) {
+    softViolations.push(
+      `Timing max ${finalFit.timingMaxMm.toFixed(2)} mm (> ${constraints.timingToleranceMm} mm)`,
+    );
+  }
 
-  const rmsMm = detailed.error?.rmsMm ?? finalFit.rmsMm;
-  const maxMm = detailed.error?.maxMm ?? rmsMm;
+  const rmsMm =
+    evaluator.hasPath && detailed.error && evaluator.timedPins.length < 16
+      ? detailed.error.rmsMm
+      : finalFit.rmsMm;
+  const maxMm =
+    evaluator.hasPath && detailed.error && evaluator.timedPins.length < 16
+      ? detailed.error.maxMm
+      : Math.max(finalFit.timingMaxMm, finalFit.precisionMaxMm, finalFit.rmsMm);
   const rmsPercent = (rmsMm / target.diagonal) * 100;
   const deviations = detailed.error?.deviations ? Array.from(detailed.error.deviations) : [];
 
   return {
-    id: `cand-${index + 1}`,
-    mechanismType: 'fourbar',
-    params,
+    id: `${mechType}-${index + 1}`,
+    mechanismType: mechType,
+    mechanism: mech,
+    params: mech.params,
     feasible: finalFit.feasible,
     totalViolation: finalFit.violation,
     rmsMm,
@@ -234,8 +284,11 @@ export function finalizeCandidate(
     softViolations,
     deviations,
     matchedScale,
-    ...(includeCognates
-      ? { cognates: evaluateCandidateCognates(params, evaluator, constraints) }
+    theta0Rad: finalFit.theta0Rad,
+    ...(evaluator.timedPins.length > 0 ? { timingMaxMm: finalFit.timingMaxMm } : {}),
+    ...(evaluator.precisionPoints.length > 0 ? { precisionMaxMm: finalFit.precisionMaxMm } : {}),
+    ...(includeCognates && mech.type === 'fourbar'
+      ? { cognates: evaluateCandidateCognates(mech.params, evaluator, constraints) }
       : {}),
   };
 }

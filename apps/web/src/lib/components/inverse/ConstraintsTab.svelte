@@ -1,5 +1,12 @@
 <script lang="ts">
+  import type { CrankDirection, GroundPivotId } from '@linkage-studio/core';
   import { inverse } from '../../state/inverse.svelte.js';
+
+  const activePivots = $derived<GroundPivotId[]>(
+    inverse.selectedMechanismTypes.some((t) => t !== 'fourbar')
+      ? ['O2', 'O4', 'O6']
+      : ['O2', 'O4'],
+  );
 
   function toggleMaxLink(enabled: boolean) {
     if (enabled) {
@@ -29,6 +36,43 @@
       height: maxY - minY,
     });
   }
+
+  function setPivotMode(pid: GroundPivotId, mode: 'off' | 'region' | 'fixed') {
+    if (mode === 'off') {
+      inverse.setPivotConstraint(pid, null);
+      if (inverse.targetTool === `pivot-${pid}`) inverse.targetTool = 'spline';
+    } else if (mode === 'region') {
+      inverse.enableDefaultPivotRegion(pid);
+    } else {
+      inverse.enableDefaultFixedPivot(pid);
+    }
+  }
+
+  function updatePivotBoxField(
+    pid: GroundPivotId,
+    key: 'minX' | 'maxX' | 'minY' | 'maxY',
+    val: number,
+  ) {
+    const cur = inverse.constraints.pivotConstraints[pid];
+    if (!Number.isFinite(val) || !cur || cur.kind !== 'region') return;
+    const b = { ...cur.box, [key]: val };
+    const minX = Math.min(b.minX, b.maxX);
+    const maxX = Math.max(b.minX, b.maxX);
+    const minY = Math.min(b.minY, b.maxY);
+    const maxY = Math.max(b.minY, b.maxY);
+    inverse.setPivotConstraint(pid, {
+      kind: 'region',
+      box: { minX, maxX, minY, maxY, width: maxX - minX, height: maxY - minY },
+    });
+  }
+
+  function updatePivotFixedField(pid: GroundPivotId, axis: 0 | 1, val: number) {
+    const cur = inverse.constraints.pivotConstraints[pid];
+    if (!Number.isFinite(val) || !cur || cur.kind !== 'fixed') return;
+    const pt: [number, number] = [cur.point[0], cur.point[1]];
+    pt[axis] = val;
+    inverse.setPivotConstraint(pid, { kind: 'fixed', point: pt });
+  }
 </script>
 
 <div class="inv-section">
@@ -52,10 +96,32 @@
   </label>
 
   <div class="constraint-card">
+    <div class="num-row">
+      <span class="c-info">
+        <strong>Crank direction</strong>
+        <small>Required crank rotation sense</small>
+      </span>
+      <select
+        id="constraint-crank-dir"
+        value={inverse.constraints.crankDirection}
+        onchange={(e) =>
+          (inverse.constraints = {
+            ...inverse.constraints,
+            crankDirection: (e.currentTarget as HTMLSelectElement).value as CrankDirection,
+          })}
+      >
+        <option value="either">Either</option>
+        <option value="ccw">CCW (+θ)</option>
+        <option value="cw">CW (−θ)</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="constraint-card">
     <label class="constraint-row">
       <span class="c-info">
         <strong>Max link length (Lmax)</strong>
-        <small>Caps ground, crank, coupler, rocker & coupler offset |P|</small>
+        <small>Caps bars & rigid offsets (|P|, |E|/|C|)</small>
       </span>
       <input
         type="checkbox"
@@ -178,13 +244,230 @@
     {/if}
   </div>
 
-  <h3 class="mt">Soft Penalties</h3>
+  <h3 class="mt">Ground-Pivot Regions</h3>
+  {#each activePivots as pid (pid)}
+    {@const pc = inverse.constraints.pivotConstraints[pid]}
+    {@const mode = !pc ? 'off' : pc.kind}
+    <div class="constraint-card">
+      <div class="num-row">
+        <strong>Pivot {pid}</strong>
+        <div class="segmented-sm">
+          <button type="button" class:active={mode === 'off'} onclick={() => setPivotMode(pid, 'off')}>
+            Free
+          </button>
+          <button
+            type="button"
+            id="pivot-{pid}-region"
+            class:active={mode === 'region'}
+            onclick={() => setPivotMode(pid, 'region')}
+          >
+            Region
+          </button>
+          <button
+            type="button"
+            id="pivot-{pid}-fixed"
+            class:active={mode === 'fixed'}
+            onclick={() => setPivotMode(pid, 'fixed')}
+          >
+            Locked
+          </button>
+        </div>
+      </div>
+
+      {#if pc?.kind === 'region'}
+        <div class="box-grid">
+          <label>
+            <span>Min X</span>
+            <input
+              type="number"
+              step="5"
+              value={Math.round(pc.box.minX)}
+              onchange={(e) => updatePivotBoxField(pid, 'minX', Number((e.currentTarget as HTMLInputElement).value))}
+            />
+          </label>
+          <label>
+            <span>Max X</span>
+            <input
+              type="number"
+              step="5"
+              value={Math.round(pc.box.maxX)}
+              onchange={(e) => updatePivotBoxField(pid, 'maxX', Number((e.currentTarget as HTMLInputElement).value))}
+            />
+          </label>
+          <label>
+            <span>Min Y</span>
+            <input
+              type="number"
+              step="5"
+              value={Math.round(pc.box.minY)}
+              onchange={(e) => updatePivotBoxField(pid, 'minY', Number((e.currentTarget as HTMLInputElement).value))}
+            />
+          </label>
+          <label>
+            <span>Max Y</span>
+            <input
+              type="number"
+              step="5"
+              value={Math.round(pc.box.maxY)}
+              onchange={(e) => updatePivotBoxField(pid, 'maxY', Number((e.currentTarget as HTMLInputElement).value))}
+            />
+          </label>
+        </div>
+        <button
+          type="button"
+          class="draw-btn"
+          class:active={inverse.targetTool === `pivot-${pid}`}
+          onclick={() =>
+            (inverse.targetTool = inverse.targetTool === `pivot-${pid}` ? 'spline' : `pivot-${pid}`)}
+        >
+          {inverse.targetTool === `pivot-${pid}` ? `Drawing ${pid} region…` : `Draw ${pid} Region on Canvas`}
+        </button>
+      {:else if pc?.kind === 'fixed'}
+        <div class="box-grid">
+          <label>
+            <span>X (mm)</span>
+            <input
+              type="number"
+              step="1"
+              value={pc.point[0]}
+              onchange={(e) => updatePivotFixedField(pid, 0, Number((e.currentTarget as HTMLInputElement).value))}
+            />
+          </label>
+          <label>
+            <span>Y (mm)</span>
+            <input
+              type="number"
+              step="1"
+              value={pc.point[1]}
+              onchange={(e) => updatePivotFixedField(pid, 1, Number((e.currentTarget as HTMLInputElement).value))}
+            />
+          </label>
+        </div>
+      {/if}
+    </div>
+  {/each}
+
+  <h3 class="mt">Timing & Precision Tolerances</h3>
+  <div class="constraint-card">
+    <label class="constraint-row">
+      <span class="c-info">
+        <strong>Timing pins hard constraint</strong>
+        <small>Off = soft weighted penalty</small>
+      </span>
+      <input
+        type="checkbox"
+        id="constraint-timing-hard"
+        checked={inverse.constraints.timingHard}
+        onchange={(e) =>
+          (inverse.constraints = {
+            ...inverse.constraints,
+            timingHard: (e.currentTarget as HTMLInputElement).checked,
+          })}
+      />
+    </label>
+    <div class="num-row">
+      <span>Timing tol (mm)</span>
+      <input
+        type="number"
+        min="0.01"
+        step="0.1"
+        value={inverse.constraints.timingToleranceMm}
+        onchange={(e) => {
+          const v = Number((e.currentTarget as HTMLInputElement).value);
+          if (Number.isFinite(v) && v > 0) {
+            inverse.constraints = { ...inverse.constraints, timingToleranceMm: v };
+          }
+        }}
+      />
+    </div>
+    <label class="constraint-row">
+      <span>Lock phase θ₀</span>
+      <input
+        type="checkbox"
+        checked={inverse.constraints.lockTheta0}
+        onchange={(e) =>
+          (inverse.constraints = {
+            ...inverse.constraints,
+            lockTheta0: (e.currentTarget as HTMLInputElement).checked,
+          })}
+      />
+    </label>
+    {#if inverse.constraints.lockTheta0}
+      <div class="num-row">
+        <span>θ₀ (deg)</span>
+        <input
+          type="number"
+          step="5"
+          value={inverse.constraints.theta0Deg}
+          onchange={(e) => {
+            const v = Number((e.currentTarget as HTMLInputElement).value);
+            if (Number.isFinite(v)) {
+              inverse.constraints = { ...inverse.constraints, theta0Deg: v };
+            }
+          }}
+        />
+      </div>
+    {/if}
+    <div class="num-row">
+      <span>Precision tol (mm)</span>
+      <input
+        type="number"
+        min="0.005"
+        step="0.01"
+        value={inverse.constraints.precisionToleranceMm}
+        onchange={(e) => {
+          const v = Number((e.currentTarget as HTMLInputElement).value);
+          if (Number.isFinite(v) && v > 0) {
+            inverse.constraints = { ...inverse.constraints, precisionToleranceMm: v };
+          }
+        }}
+      />
+    </div>
+  </div>
+
+  <h3 class="mt">Transmission & Buildability</h3>
+
+  <div class="constraint-card">
+    <div class="num-row">
+      <span class="c-info">
+        <strong>Min transmission angle (°)</strong>
+        <small>Applied across all loops (default 30°)</small>
+      </span>
+      <input
+        type="number"
+        id="constraint-min-mu"
+        min="0"
+        max="85"
+        step="5"
+        value={inverse.constraints.minTransmissionAngleDeg}
+        onchange={(e) => {
+          const v = Number((e.currentTarget as HTMLInputElement).value);
+          if (Number.isFinite(v) && v >= 0 && v <= 85) {
+            inverse.constraints = { ...inverse.constraints, minTransmissionAngleDeg: v };
+          }
+        }}
+      />
+    </div>
+    <label class="constraint-row">
+      <span>Enforce as hard constraint</span>
+      <input
+        type="checkbox"
+        id="constraint-min-mu-hard"
+        checked={inverse.constraints.minTransmissionAngleHard}
+        onchange={(e) =>
+          (inverse.constraints = {
+            ...inverse.constraints,
+            minTransmissionAngleHard: (e.currentTarget as HTMLInputElement).checked,
+          })}
+      />
+    </label>
+  </div>
 
   <div class="constraint-card">
     <div class="num-row">
       <span class="c-info">
         <strong>Max link length ratio</strong>
-        <small>Penalizes longest / shortest link above threshold</small>
+        <small>Soft penalty above longest / shortest</small>
       </span>
       <input
         type="number"
@@ -196,28 +479,6 @@
           const v = Number((e.currentTarget as HTMLInputElement).value);
           if (Number.isFinite(v) && v >= 2) {
             inverse.constraints = { ...inverse.constraints, maxLengthRatio: v };
-          }
-        }}
-      />
-    </div>
-  </div>
-
-  <div class="constraint-card">
-    <div class="num-row">
-      <span class="c-info">
-        <strong>Min transmission angle (°)</strong>
-        <small>Soft penalty below threshold (default 30°)</small>
-      </span>
-      <input
-        type="number"
-        min="0"
-        max="85"
-        step="5"
-        value={inverse.constraints.minTransmissionAngleDeg}
-        onchange={(e) => {
-          const v = Number((e.currentTarget as HTMLInputElement).value);
-          if (Number.isFinite(v) && v >= 0 && v <= 85) {
-            inverse.constraints = { ...inverse.constraints, minTransmissionAngleDeg: v };
           }
         }}
       />
@@ -290,8 +551,9 @@
     color: var(--text-muted);
   }
 
-  .num-row input[type='number'] {
-    width: 72px;
+  .num-row input[type='number'],
+  .num-row select {
+    width: 82px;
     height: 24px;
     padding: 0 6px;
     font-size: 12px;
@@ -323,7 +585,8 @@
     background: var(--bg-surface);
   }
 
-  button#btn-draw-box {
+  button#btn-draw-box,
+  .draw-btn {
     padding: 5px 8px;
     font-size: 11px;
     border: 1px solid var(--border);
@@ -332,9 +595,31 @@
     color: var(--text-primary);
   }
 
-  button#btn-draw-box.active {
+  button#btn-draw-box.active,
+  .draw-btn.active {
     background: var(--accent);
     border-color: var(--accent);
+    color: #fff;
+  }
+
+  .segmented-sm {
+    display: inline-flex;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+  }
+
+  .segmented-sm button {
+    border: none;
+    border-radius: 0;
+    padding: 3px 7px;
+    font-size: 10px;
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+  }
+
+  .segmented-sm button.active {
+    background: var(--accent);
     color: #fff;
   }
 

@@ -5,22 +5,39 @@ import {
   FOURBAR_ATLAS_PARAM_COUNT,
   resampleFloat64CurveArcLength,
   SIGNATURE_DIM,
+  STEPHENSON3_ATLAS_PARAM_COUNT,
   sweepFourBarFast,
+  sweepStephenson3Fast,
+  sweepWatt2Fast,
   transformFourBar,
+  transformStephenson3,
+  transformWatt2,
+  unpackTwoBranches,
+  WATT2_ATLAS_PARAM_COUNT,
   type Branch,
   type FastFourBarSweepOut,
   type FourBarAtlasData,
   type FourBarParams,
+  type MechanismAtlasData,
+  type MechanismConfig,
+  type MechanismType,
   type ResampledTarget,
+  type Stephenson3Params,
   type TargetPlacement,
+  type Watt2Params,
 } from '@linkage-studio/core';
-import { fourBarToVector } from './constraints.js';
-import { createEmptyFitness, FourBarEvaluator, isBetterDeb, type FitnessResult } from './fitness.js';
+import { mechanismToVector } from './constraints.js';
+import {
+  createEmptyFitness,
+  isBetterDeb,
+  MechanismEvaluator,
+  type FitnessResult,
+} from './fitness.js';
 
 export interface AtlasSeed {
-  params: FourBarParams;
+  mechanism: MechanismConfig;
   vector: Float64Array;
-  branch: Branch;
+  branches: Branch[];
   fitness: FitnessResult;
 }
 
@@ -30,28 +47,44 @@ const FREE_SIMILARITY_PLACEMENT: TargetPlacement = {
   scale: 'free',
 };
 
+function normalizeAtlas(atlas: MechanismAtlasData | FourBarAtlasData): MechanismAtlasData {
+  if ('mechanismType' in atlas) return atlas;
+  return {
+    version: atlas.version,
+    mechanismType: 'fourbar',
+    seed: atlas.seed,
+    count: atlas.count,
+    sigDim: atlas.sigDim,
+    paramCount: FOURBAR_ATLAS_PARAM_COUNT,
+    signatures: atlas.signatures,
+    params: atlas.params,
+    branches: atlas.branches,
+  };
+}
+
 /**
- * Stage 1 — Atlas lookup:
+ * Stage 1 — Atlas lookup for 4-bar, Watt II, or Stephenson III:
  * 1. Brute-force L2 scan over all 12-byte signatures (normal + mirrored) to find top K=500 matches.
  * 2. Compute exact closed-form similarity alignment via FFT cross-correlation for each match.
- * 3. Similarity-transform each normalized 4-bar onto the target.
+ * 3. Similarity-transform each normalized linkage onto the target.
  * 4. Evaluate under active constraints and return the best ~200 seeds (sorted by Deb's rules).
  */
 export function lookupAtlasSeeds(
-  atlas: FourBarAtlasData,
+  rawAtlas: MechanismAtlasData | FourBarAtlasData,
   target: ResampledTarget,
-  evaluator: FourBarEvaluator,
+  evaluator: MechanismEvaluator,
   topSignatureCount = 500,
   maxSeeds = 200,
 ): AtlasSeed[] {
+  const atlas = normalizeAtlas(rawAtlas);
   const count = atlas.count;
   if (count === 0 || !target.closed) return [];
+  if (atlas.mechanismType !== evaluator.mechanismType) return [];
 
   const sigNormal = computeTargetShapeSignature(target, false);
   const sigMirror = computeTargetShapeSignature(target, true);
   const sigs = atlas.signatures;
 
-  // Maintain a simple bounded top-K list via max-heap (O(N log K), K=500)
   const k = Math.min(topSignatureCount, count);
   const heapDist = new Int32Array(k);
   const heapIdx = new Int32Array(k);
@@ -89,7 +122,6 @@ export function lookupAtlasSeeds(
       let cur = heapSize++;
       heapDist[cur] = dist;
       heapIdx[cur] = i;
-      // Sift up (max-heap so root is largest distance)
       while (cur > 0) {
         const parent = (cur - 1) >>> 1;
         if (heapDist[parent]! >= heapDist[cur]!) break;
@@ -104,7 +136,6 @@ export function lookupAtlasSeeds(
     } else if (dist < heapDist[0]!) {
       heapDist[0] = dist;
       heapIdx[0] = i;
-      // Sift down
       let cur = 0;
       for (;;) {
         const left = (cur << 1) + 1;
@@ -126,8 +157,7 @@ export function lookupAtlasSeeds(
     }
   }
 
-  // Exact alignment for each top-K signature match
-  const scratch = createErrorScratch(target.n, 256);
+  const scratch = createErrorScratch(Math.max(128, target.n), 256);
   const sweepOut: FastFourBarSweepOut = {
     assembled: false,
     assembledCount: 0,
@@ -141,35 +171,83 @@ export function lookupAtlasSeeds(
   const seeds: AtlasSeed[] = [];
   const paramsArr = atlas.params;
   const branchesArr = atlas.branches;
+  const mechType: MechanismType = atlas.mechanismType;
 
   for (let h = 0; h < heapSize; h++) {
     const idx = heapIdx[h]!;
-    const pOff = idx * FOURBAR_ATLAS_PARAM_COUNT;
-    const a = paramsArr[pOff]!;
-    const b = paramsArr[pOff + 1]!;
-    const c = paramsArr[pOff + 2]!;
-    const pu = paramsArr[pOff + 3]!;
-    const pv = paramsArr[pOff + 4]!;
-    const branch = (branchesArr[idx]! >= 0 ? 1 : -1) as Branch;
+    let ok = false;
+    let baseMech: MechanismConfig;
+    let branches: Branch[];
 
-    const ok = sweepFourBarFast(
-      0,
-      0,
-      1,
-      0,
-      a,
-      b,
-      c,
-      pu,
-      pv,
-      branch,
-      scratch.sweepCount,
-      scratch.sweepPx,
-      scratch.sweepPy,
-      sweepOut,
-      true,
-    );
-    if (!ok) continue;
+    if (mechType === 'fourbar') {
+      const pOff = idx * FOURBAR_ATLAS_PARAM_COUNT;
+      const a = paramsArr[pOff]!;
+      const b = paramsArr[pOff + 1]!;
+      const c = paramsArr[pOff + 2]!;
+      const pu = paramsArr[pOff + 3]!;
+      const pv = paramsArr[pOff + 4]!;
+      const branch = (branchesArr[idx]! >= 0 ? 1 : -1) as Branch;
+      ok = sweepFourBarFast(
+        0, 0, 1, 0, a, b, c, pu, pv, branch,
+        scratch.sweepCount, scratch.sweepPx, scratch.sweepPy, sweepOut, true,
+      );
+      if (!ok) continue;
+      const p: FourBarParams = {
+        O2: [0, 0], O4: [1, 0], a, b, c, P: [pu, pv], branch, theta0: 0,
+      };
+      baseMech = { type: 'fourbar', params: p };
+      branches = [branch];
+    } else if (mechType === 'watt2') {
+      const pOff = idx * WATT2_ATLAS_PARAM_COUNT;
+      const o6x = paramsArr[pOff]!;
+      const o6y = paramsArr[pOff + 1]!;
+      const a = paramsArr[pOff + 2]!;
+      const b = paramsArr[pOff + 3]!;
+      const c = paramsArr[pOff + 4]!;
+      const eu = paramsArr[pOff + 5]!;
+      const ev = paramsArr[pOff + 6]!;
+      const e = paramsArr[pOff + 7]!;
+      const f = paramsArr[pOff + 8]!;
+      const pu = paramsArr[pOff + 9]!;
+      const pv = paramsArr[pOff + 10]!;
+      const [b1, b2] = unpackTwoBranches(branchesArr[idx]!);
+      ok = sweepWatt2Fast(
+        0, 0, 1, 0, o6x, o6y, a, b, c, eu, ev, e, f, pu, pv, b1, b2,
+        scratch.sweepCount, scratch.sweepPx, scratch.sweepPy, sweepOut, true,
+      );
+      if (!ok) continue;
+      const p: Watt2Params = {
+        O2: [0, 0], O4: [1, 0], O6: [o6x, o6y],
+        a, b, c, E: [eu, ev], e, f, P: [pu, pv], branches: [b1, b2], theta0: 0,
+      };
+      baseMech = { type: 'watt2', params: p };
+      branches = [b1, b2];
+    } else {
+      const pOff = idx * STEPHENSON3_ATLAS_PARAM_COUNT;
+      const o6x = paramsArr[pOff]!;
+      const o6y = paramsArr[pOff + 1]!;
+      const a = paramsArr[pOff + 2]!;
+      const b = paramsArr[pOff + 3]!;
+      const c = paramsArr[pOff + 4]!;
+      const cu = paramsArr[pOff + 5]!;
+      const cv = paramsArr[pOff + 6]!;
+      const d2 = paramsArr[pOff + 7]!;
+      const f = paramsArr[pOff + 8]!;
+      const pu = paramsArr[pOff + 9]!;
+      const pv = paramsArr[pOff + 10]!;
+      const [b1, b2] = unpackTwoBranches(branchesArr[idx]!);
+      ok = sweepStephenson3Fast(
+        0, 0, 1, 0, o6x, o6y, a, b, c, cu, cv, d2, f, pu, pv, b1, b2,
+        scratch.sweepCount, scratch.sweepPx, scratch.sweepPy, sweepOut, true,
+      );
+      if (!ok) continue;
+      const p: Stephenson3Params = {
+        O2: [0, 0], O4: [1, 0], O6: [o6x, o6y],
+        a, b, c, C: [cu, cv], d2, f, P: [pu, pv], branches: [b1, b2], theta0: 0,
+      };
+      baseMech = { type: 'stephenson3', params: p };
+      branches = [b1, b2];
+    }
 
     resampleFloat64CurveArcLength(
       scratch.sweepPx,
@@ -189,34 +267,43 @@ export function lookupAtlasSeeds(
       FREE_SIMILARITY_PLACEMENT,
       scratch,
       false,
+      evaluator.constraints.crankDirection,
     );
 
     if (!Number.isFinite(align.scale) || align.scale <= 1e-4 || align.scale > 1e5) continue;
 
-    const baseParams: FourBarParams = {
-      O2: [0, 0],
-      O4: [1, 0],
-      a,
-      b,
-      c,
-      P: [pu, pv],
-      branch,
-      theta0: 0,
-    };
+    let aligned: MechanismConfig;
+    if (baseMech.type === 'fourbar') {
+      aligned = {
+        type: 'fourbar',
+        params: transformFourBar(baseMech.params, align.scale, align.rotRad, align.tx, align.ty),
+      };
+    } else if (baseMech.type === 'watt2') {
+      aligned = {
+        type: 'watt2',
+        params: transformWatt2(baseMech.params, align.scale, align.rotRad, align.tx, align.ty),
+      };
+    } else {
+      aligned = {
+        type: 'stephenson3',
+        params: transformStephenson3(baseMech.params, align.scale, align.rotRad, align.tx, align.ty),
+      };
+    }
 
-    const aligned = transformFourBar(baseParams, align.scale, align.rotRad, align.tx, align.ty);
-    const vec = fourBarToVector(aligned);
+    const vec = mechanismToVector(aligned);
     const fit = createEmptyFitness();
-    evaluator.evaluate(vec, branch, fit);
+    evaluator.evaluate(vec, branches, fit);
 
     seeds.push({
-      params: aligned,
+      mechanism: aligned,
       vector: vec,
-      branch,
+      branches,
       fitness: fit,
     });
   }
 
-  seeds.sort((x, y) => (isBetterDeb(x.fitness, y.fitness) ? -1 : isBetterDeb(y.fitness, x.fitness) ? 1 : 0));
+  seeds.sort((x, y) =>
+    isBetterDeb(x.fitness, y.fitness) ? -1 : isBetterDeb(y.fitness, x.fitness) ? 1 : 0,
+  );
   return seeds.slice(0, maxSeeds);
 }

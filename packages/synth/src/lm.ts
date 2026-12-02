@@ -1,17 +1,24 @@
 import {
+  degToRad,
   evaluateClosedCurveError,
+  evaluateOpenCurveError,
+  evaluateTimedCurveError,
   radToDeg,
   resampleFloat64CurveArcLength,
+  solveFourBarPointFast,
+  solveStephenson3PointFast,
+  solveWatt2PointFast,
   sweepFourBarFast,
+  sweepStephenson3Fast,
+  sweepWatt2Fast,
   type Branch,
   type FastFourBarSweepOut,
 } from '@linkage-studio/core';
-import { FOURBAR_DIM } from './constraints.js';
 import {
   copyFitness,
   createEmptyFitness,
-  FourBarEvaluator,
   isBetterDeb,
+  MechanismEvaluator,
   type FitnessResult,
 } from './fitness.js';
 import type { SearchBounds } from './types.js';
@@ -67,94 +74,209 @@ function solveLinearSystem(A: Float64Array, b: Float64Array, n: number, out: Flo
   return true;
 }
 
-/**
- * Compute residual vector r (length 2*N + 2) for a 4-bar parameter vector:
- * - r[0..2N-1]: (alignedPx_k - targetX_k, alignedPy_k - targetY_k) / sqrt(N)
- * - r[2N]: soft length-ratio excess residual
- * - r[2N+1]: soft min transmission-angle deficit residual
- */
+interface ResidualAnchor {
+  shift: number;
+  spanSteps: number;
+  reversed: boolean;
+  theta0Rad: number;
+  dirSign: 1 | -1;
+}
+
+function sweepVector(
+  v: Float64Array,
+  branches: readonly Branch[],
+  evaluator: MechanismEvaluator,
+  sweepOut: FastFourBarSweepOut,
+): boolean {
+  const sc = evaluator.scratch;
+  const b1: Branch = branches[0] ?? 1;
+  const b2: Branch = branches[1] ?? 1;
+  if (evaluator.mechanismType === 'fourbar') {
+    return sweepFourBarFast(
+      v[0]!, v[1]!, v[2]!, v[3]!, v[4]!, v[5]!, v[6]!, v[7]!, v[8]!, b1,
+      sc.sweepCount, sc.sweepPx, sc.sweepPy, sweepOut, true,
+    );
+  }
+  if (evaluator.mechanismType === 'watt2') {
+    return sweepWatt2Fast(
+      v[0]!, v[1]!, v[2]!, v[3]!, v[4]!, v[5]!, v[6]!, v[7]!, v[8]!,
+      v[9]!, v[10]!, v[11]!, v[12]!, v[13]!, v[14]!, b1, b2,
+      sc.sweepCount, sc.sweepPx, sc.sweepPy, sweepOut, true,
+    );
+  }
+  return sweepStephenson3Fast(
+    v[0]!, v[1]!, v[2]!, v[3]!, v[4]!, v[5]!, v[6]!, v[7]!, v[8]!,
+    v[9]!, v[10]!, v[11]!, v[12]!, v[13]!, v[14]!, b1, b2,
+    sc.sweepCount, sc.sweepPx, sc.sweepPy, sweepOut, true,
+  );
+}
+
 function computeResiduals(
   v: Float64Array,
-  branch: Branch,
-  evaluator: FourBarEvaluator,
+  branches: readonly Branch[],
+  evaluator: MechanismEvaluator,
   outRes: Float64Array,
   sweepOut: FastFourBarSweepOut,
-  fixedShift?: number,
-  fixedReversed?: boolean,
-): { ok: boolean; shift: number; reversed: boolean } {
+  ptScratch: Float64Array,
+  fixedAnchor?: ResidualAnchor,
+): { ok: boolean; anchor: ResidualAnchor } {
   const sc = evaluator.scratch;
   const target = evaluator.target;
   const n = target.n;
+  const c = evaluator.constraints;
 
-  const ok = sweepFourBarFast(
-    v[0]!,
-    v[1]!,
-    v[2]!,
-    v[3]!,
-    v[4]!,
-    v[5]!,
-    v[6]!,
-    v[7]!,
-    v[8]!,
-    branch,
-    sc.sweepCount,
-    sc.sweepPx,
-    sc.sweepPy,
-    sweepOut,
-    true,
-  );
-  if (!ok) return { ok: false, shift: 0, reversed: false };
+  const ok = sweepVector(v, branches, evaluator, sweepOut);
+  const emptyAnchor: ResidualAnchor = {
+    shift: 0,
+    spanSteps: 1,
+    reversed: false,
+    theta0Rad: 0,
+    dirSign: 1,
+  };
+  if (!ok) return { ok: false, anchor: emptyAnchor };
 
-  resampleFloat64CurveArcLength(
-    sc.sweepPx,
-    sc.sweepPy,
-    sc.sweepCount,
-    n,
-    true,
-    sc.resX,
-    sc.resY,
-    sc.cumLen,
-  );
+  let rIdx = 0;
+  let shift = fixedAnchor?.shift ?? 0;
+  let spanSteps = fixedAnchor?.spanSteps ?? 1;
+  let reversed = fixedAnchor?.reversed ?? false;
+  let theta0Rad = fixedAnchor?.theta0Rad ?? 0;
+  let dirSign: 1 | -1 = fixedAnchor?.dirSign ?? 1;
 
-  const err = evaluateClosedCurveError(sc.resX, sc.resY, target, evaluator.placement, sc, false);
-  const shift = fixedShift ?? err.shift;
-  const reversed = fixedReversed ?? err.reversed;
-  const cosR = Math.cos(err.rotRad) * err.scale;
-  const sinR = Math.sin(err.rotRad) * err.scale;
-  const tx = err.tx;
-  const ty = err.ty;
-  const invSqrtN = 1 / Math.sqrt(n);
-
-  for (let k = 0; k < n; k++) {
-    const idxShifted = (k + shift) % n;
-    const srcIdx = reversed ? (idxShifted === 0 ? 0 : n - idxShifted) : idxShifted;
-    const wx = sc.resX[srcIdx]!;
-    const wy = sc.resY[srcIdx]!;
-    const px = tx + cosR * wx - sinR * wy;
-    const py = ty + sinR * wx + cosR * wy;
-    outRes[2 * k] = (px - target.x[k]!) * invSqrtN;
-    outRes[2 * k + 1] = (py - target.y[k]!) * invSqrtN;
+  // 1. Path residuals (closed or open)
+  if (evaluator.hasPath) {
+    const invSqrtN = 1 / Math.sqrt(n);
+    if (target.closed) {
+      resampleFloat64CurveArcLength(
+        sc.sweepPx, sc.sweepPy, sc.sweepCount, n, true, sc.resX, sc.resY, sc.cumLen,
+      );
+      const err = evaluateClosedCurveError(
+        sc.resX, sc.resY, target, evaluator.placement, sc, false, c.crankDirection,
+      );
+      shift = fixedAnchor?.shift ?? err.shift;
+      reversed = fixedAnchor?.reversed ?? err.reversed;
+      const cosR = Math.cos(err.rotRad) * err.scale;
+      const sinR = Math.sin(err.rotRad) * err.scale;
+      const tx = err.tx;
+      const ty = err.ty;
+      for (let k = 0; k < n; k++) {
+        const idxShifted = (k + shift) % n;
+        const srcIdx = reversed ? (idxShifted === 0 ? 0 : n - idxShifted) : idxShifted;
+        const wx = sc.resX[srcIdx]!;
+        const wy = sc.resY[srcIdx]!;
+        const px = tx + cosR * wx - sinR * wy;
+        const py = ty + sinR * wx + cosR * wy;
+        outRes[rIdx++] = (px - target.x[k]!) * invSqrtN;
+        outRes[rIdx++] = (py - target.y[k]!) * invSqrtN;
+      }
+    } else {
+      const K = 128;
+      const err = evaluateOpenCurveError(
+        sc.sweepPx, sc.sweepPy, sc.sweepCount, target, evaluator.placement, sc, false, c.crankDirection,
+      );
+      shift = fixedAnchor?.shift ?? err.startIdx;
+      spanSteps = fixedAnchor?.spanSteps ?? err.spanSteps;
+      reversed = fixedAnchor?.reversed ?? err.reversed;
+      const candX = sc.wRe;
+      const candY = sc.wIm;
+      const step = spanSteps / Math.max(1, n - 1);
+      const dSign = reversed ? -1 : 1;
+      const cosR = Math.cos(err.rotRad) * err.scale;
+      const sinR = Math.sin(err.rotRad) * err.scale;
+      const tx = err.tx;
+      const ty = err.ty;
+      for (let k = 0; k < n; k++) {
+        const f = shift + dSign * k * step;
+        let i0 = Math.floor(f);
+        const frac = f - i0;
+        i0 = ((i0 % K) + K) % K;
+        const i1 = (i0 + 1) % K;
+        const wx = candX[i0]! + frac * (candX[i1]! - candX[i0]!);
+        const wy = candY[i0]! + frac * (candY[i1]! - candY[i0]!);
+        const px = tx + cosR * wx - sinR * wy;
+        const py = ty + sinR * wx + cosR * wy;
+        outRes[rIdx++] = (px - target.x[k]!) * invSqrtN;
+        outRes[rIdx++] = (py - target.y[k]!) * invSqrtN;
+      }
+    }
   }
 
-  // Soft penalty residuals
-  const d = Math.hypot(v[2]! - v[0]!, v[3]! - v[1]!);
-  const sLen = Math.min(d, v[4]!, v[5]!, v[6]!);
-  const lLen = Math.max(d, v[4]!, v[5]!, v[6]!);
+  // 2. Timed pin residuals
+  if (evaluator.timedPins.length > 0) {
+    const b1: Branch = branches[0] ?? 1;
+    const b2: Branch = branches[1] ?? 1;
+    const solvePt = (th: number, ptOut: Float64Array): boolean => {
+      if (evaluator.mechanismType === 'fourbar') {
+        return solveFourBarPointFast(v[0]!, v[1]!, v[2]!, v[3]!, v[4]!, v[5]!, v[6]!, v[7]!, v[8]!, b1, th, ptOut);
+      }
+      if (evaluator.mechanismType === 'watt2') {
+        return solveWatt2PointFast(
+          v[0]!, v[1]!, v[2]!, v[3]!, v[4]!, v[5]!, v[6]!, v[7]!, v[8]!,
+          v[9]!, v[10]!, v[11]!, v[12]!, v[13]!, v[14]!, b1, b2, th, ptOut,
+        );
+      }
+      return solveStephenson3PointFast(
+        v[0]!, v[1]!, v[2]!, v[3]!, v[4]!, v[5]!, v[6]!, v[7]!, v[8]!,
+        v[9]!, v[10]!, v[11]!, v[12]!, v[13]!, v[14]!, b1, b2, th, ptOut,
+      );
+    };
+
+    if (!fixedAnchor) {
+      const tRes = evaluateTimedCurveError(
+        evaluator.timedPins,
+        solvePt,
+        c.crankDirection,
+        c.lockTheta0,
+        degToRad(c.theta0Deg),
+        c.timingToleranceMm,
+        ptScratch,
+      );
+      if (!tRes.assembled) return { ok: false, anchor: emptyAnchor };
+      theta0Rad = tRes.theta0Rad;
+      dirSign = tRes.dirSign;
+    }
+
+    const mPins = evaluator.timedPins.length;
+    const wPin = (evaluator.hasPath ? 1.5 : 1.0) / Math.sqrt(mPins);
+    for (let i = 0; i < mPins; i++) {
+      const pin = evaluator.timedPins[i]!;
+      if (!solvePt(theta0Rad + dirSign * pin.thetaRad, ptScratch)) {
+        return { ok: false, anchor: emptyAnchor };
+      }
+      outRes[rIdx++] = (ptScratch[0]! - pin.x) * wPin;
+      outRes[rIdx++] = (ptScratch[1]! - pin.y) * wPin;
+    }
+  }
+
+  // 3. Soft penalty residuals (length ratio & min transmission angle)
+  const is6 = evaluator.mechanismType !== 'fourbar';
+  const d1 = Math.hypot(v[2]! - v[0]!, v[3]! - v[1]!);
+  const a = is6 ? v[6]! : v[4]!;
+  const b = is6 ? v[7]! : v[5]!;
+  const cLen = is6 ? v[8]! : v[6]!;
+  let sLen = Math.min(d1, a, b, cLen);
+  let lLen = Math.max(d1, a, b, cLen);
+  if (is6) {
+    const d46 = Math.hypot(v[4]! - v[2]!, v[5]! - v[3]!);
+    const d26 = Math.hypot(v[4]! - v[0]!, v[5]! - v[1]!);
+    sLen = Math.min(sLen, v[11]!, v[12]!);
+    lLen = Math.max(lLen, v[11]!, v[12]!, d46, d26);
+  }
   const ratio = lLen / Math.max(sLen, 1e-6);
   const scaleRef = target.diagonal * 0.01;
 
-  outRes[2 * n] =
-    ratio > evaluator.constraints.maxLengthRatio
-      ? scaleRef * 0.5 * (ratio - evaluator.constraints.maxLengthRatio)
-      : 0;
+  outRes[rIdx++] =
+    ratio > c.maxLengthRatio ? scaleRef * 0.5 * (ratio - c.maxLengthRatio) : 0;
 
   const minMuDeg = radToDeg(sweepOut.minMu);
-  outRes[2 * n + 1] =
-    minMuDeg < evaluator.constraints.minTransmissionAngleDeg
-      ? scaleRef * 0.25 * (evaluator.constraints.minTransmissionAngleDeg - minMuDeg)
+  outRes[rIdx++] =
+    minMuDeg < c.minTransmissionAngleDeg
+      ? scaleRef * 0.25 * (c.minTransmissionAngleDeg - minMuDeg)
       : 0;
 
-  return { ok: true, shift, reversed };
+  return {
+    ok: true,
+    anchor: { shift, spanSteps, reversed, theta0Rad, dirSign },
+  };
 }
 
 export interface LMOptions {
@@ -162,26 +284,32 @@ export interface LMOptions {
 }
 
 /**
- * Stage 3 — Levenberg-Marquardt local refinement for a 4-bar linkage.
- * Uses finite-difference Jacobian, projects steps back into bounds, and reverts to
- * the last feasible point if a step violates any hard constraint.
+ * Stage 3 — Levenberg-Marquardt local refinement for 4-bar, Watt II, or Stephenson III.
+ * Uses finite-difference Jacobian, skips locked dimensions (fixed pivots), projects steps
+ * back into bounds, and reverts to the last feasible point if a step violates hard constraints.
  */
-export function polishFourBarLM(
+export function polishMechanismLM(
   startVec: Float64Array,
-  branch: Branch,
+  branches: readonly Branch[],
   bounds: SearchBounds,
-  evaluator: FourBarEvaluator,
+  evaluator: MechanismEvaluator,
   options: LMOptions = {},
-): { vector: Float64Array; branch: Branch; fitness: FitnessResult } {
+): { vector: Float64Array; branches: Branch[]; fitness: FitnessResult } {
   const maxIter = options.maxIterations ?? 28;
-  const n = evaluator.target.n;
-  const m = 2 * n + 2;
-  const dim = FOURBAR_DIM;
+  const dim = evaluator.dim;
+  const mPath = evaluator.hasPath ? 2 * evaluator.target.n : 0;
+  const mTimed = 2 * evaluator.timedPins.length;
+  const m = mPath + mTimed + 2;
 
   const x = new Float64Array(startVec);
   const bestX = new Float64Array(startVec);
+  const branchCopy: Branch[] = [...branches];
   const bestFit = createEmptyFitness();
-  evaluator.evaluate(x, branch, bestFit);
+  evaluator.evaluate(x, branchCopy, bestFit);
+
+  if (m <= 2) {
+    return { vector: bestX, branches: branchCopy, fitness: bestFit };
+  }
 
   const curFit = createEmptyFitness();
   copyFitness(bestFit, curFit);
@@ -196,6 +324,7 @@ export function polishFourBarLM(
   const step = new Float64Array(dim);
   const candX = new Float64Array(dim);
   const candFit = createEmptyFitness();
+  const ptScratch = new Float64Array(2);
 
   const sweepOut: FastFourBarSweepOut = {
     assembled: false,
@@ -211,16 +340,20 @@ export function polishFourBarLM(
   const scaleStep = Math.max(evaluator.target.diagonal * 1e-5, 1e-4);
 
   for (let iter = 0; iter < maxIter; iter++) {
-    const baseRes = computeResiduals(x, branch, evaluator, r0, sweepOut);
+    const baseRes = computeResiduals(x, branchCopy, evaluator, r0, sweepOut, ptScratch);
     if (!baseRes.ok) break;
 
-    // Build finite-difference Jacobian keeping shift/direction fixed for smoothness
     let jacOk = true;
     for (let j = 0; j < dim; j++) {
       const orig = x[j]!;
-      const eps = Math.max(scaleStep, Math.abs(orig) * 1e-5);
       const hi = bounds.max[j]!;
       const lo = bounds.min[j]!;
+      if (hi - lo < 1e-9) {
+        for (let i = 0; i < m; i++) J[i * dim + j] = 0;
+        continue;
+      }
+
+      const eps = Math.max(scaleStep, Math.abs(orig) * 1e-5);
       let delta = eps;
       if (orig + delta > hi) delta = -eps;
       if (orig + delta < lo) delta = (hi - lo) * 1e-5;
@@ -231,32 +364,17 @@ export function polishFourBarLM(
 
       x[j] = orig + delta;
       const pRes = computeResiduals(
-        x,
-        branch,
-        evaluator,
-        rPert,
-        sweepOut,
-        baseRes.shift,
-        baseRes.reversed,
+        x, branchCopy, evaluator, rPert, sweepOut, ptScratch, baseRes.anchor,
       );
       x[j] = orig;
 
       if (!pRes.ok) {
-        // Try opposite finite difference direction
         x[j] = Math.max(lo, Math.min(hi, orig - delta));
         const actualDelta = x[j]! - orig;
         const pRes2 =
           Math.abs(actualDelta) > 1e-9
-            ? computeResiduals(
-                x,
-                branch,
-                evaluator,
-                rPert,
-                sweepOut,
-                baseRes.shift,
-                baseRes.reversed,
-              )
-            : { ok: false, shift: 0, reversed: false };
+            ? computeResiduals(x, branchCopy, evaluator, rPert, sweepOut, ptScratch, baseRes.anchor)
+            : { ok: false, anchor: baseRes.anchor };
         x[j] = orig;
         if (!pRes2.ok) {
           jacOk = false;
@@ -275,7 +393,6 @@ export function polishFourBarLM(
     }
     if (!jacOk) break;
 
-    // Form JTJ and -JTr
     JTJ.fill(0);
     JTr.fill(0);
     for (let i = 0; i < m; i++) {
@@ -295,7 +412,6 @@ export function polishFourBarLM(
       }
     }
 
-    // Try damped steps until one improves objective while preserving feasibility
     let accepted = false;
     for (let retry = 0; retry < 6; retry++) {
       A.set(JTJ);
@@ -312,8 +428,9 @@ export function polishFourBarLM(
 
       let stepNorm = 0;
       for (let j = 0; j < dim; j++) {
-        const raw = x[j]! + step[j]!;
-        const clamped = Math.max(bounds.min[j]!, Math.min(bounds.max[j]!, raw));
+        const lo = bounds.min[j]!;
+        const hi = bounds.max[j]!;
+        const clamped = lo === hi ? lo : Math.max(lo, Math.min(hi, x[j]! + step[j]!));
         candX[j] = clamped;
         const d = clamped - x[j]!;
         stepNorm += d * d;
@@ -324,9 +441,10 @@ export function polishFourBarLM(
         break;
       }
 
-      evaluator.evaluate(candX, branch, candFit);
-      // Never leave feasibility if we were already feasible
-      const allowed = curFit.feasible ? candFit.feasible && isBetterDeb(candFit, curFit) : isBetterDeb(candFit, curFit);
+      evaluator.evaluate(candX, branchCopy, candFit);
+      const allowed = curFit.feasible
+        ? candFit.feasible && isBetterDeb(candFit, curFit)
+        : isBetterDeb(candFit, curFit);
       if (allowed) {
         x.set(candX);
         copyFitness(candFit, curFit);
@@ -342,10 +460,22 @@ export function polishFourBarLM(
       lambda = Math.min(1e6, lambda * 5);
     }
 
-    if (!accepted) {
-      if (lambda >= 1e5) break;
-    }
+    if (!accepted && lambda >= 1e5) break;
   }
 
-  return { vector: bestX, branch, fitness: bestFit };
+  return { vector: bestX, branches: branchCopy, fitness: bestFit };
+}
+
+/**
+ * Backward-compatible 4-bar LM polish wrapper.
+ */
+export function polishFourBarLM(
+  startVec: Float64Array,
+  branch: Branch,
+  bounds: SearchBounds,
+  evaluator: MechanismEvaluator,
+  options: LMOptions = {},
+): { vector: Float64Array; branch: Branch; fitness: FitnessResult } {
+  const res = polishMechanismLM(startVec, [branch], bounds, evaluator, options);
+  return { vector: res.vector, branch: res.branches[0] ?? 1, fitness: res.fitness };
 }

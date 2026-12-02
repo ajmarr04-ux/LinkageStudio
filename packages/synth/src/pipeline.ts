@@ -2,13 +2,22 @@ import {
   preprocessTarget,
   type FourBarAtlasData,
   type FourBarParams,
+  type MechanismAtlasData,
+  type MechanismConfig,
+  type MechanismType,
+  type ResampledTarget,
   type TargetPath,
 } from '@linkage-studio/core';
 import { lookupAtlasSeeds, type AtlasSeed } from './atlas.js';
-import { deriveSearchBounds, FOURBAR_DIM, fourBarToVector } from './constraints.js';
-import { copyFitness, createEmptyFitness, FourBarEvaluator } from './fitness.js';
+import {
+  branchesOfMechanism,
+  deriveSearchBoundsForMechanism,
+  dimForMechanismType,
+  mechanismToVector,
+} from './constraints.js';
+import { copyFitness, createEmptyFitness, MechanismEvaluator } from './fitness.js';
 import { JDEIsland } from './jde.js';
-import { polishFourBarLM } from './lm.js';
+import { polishMechanismLM } from './lm.js';
 import { finalizeCandidate, rankAndDedupeRaw, type RawCandidate } from './rank.js';
 import {
   EFFORT_BUDGET_MS,
@@ -18,11 +27,21 @@ import {
   type SynthesisProgress,
 } from './types.js';
 
+export interface RunMechanismSynthesisParams {
+  mechanismType: MechanismType;
+  target: TargetPath;
+  constraints: SynthesisConstraints;
+  options: SynthesisOptions;
+  atlas?: MechanismAtlasData | FourBarAtlasData | null;
+  onProgress?: (progress: SynthesisProgress) => void;
+  shouldCancel?: () => boolean;
+}
+
 export interface RunFourBarSynthesisParams {
   target: TargetPath;
   constraints: SynthesisConstraints;
   options: SynthesisOptions;
-  atlas?: FourBarAtlasData | null;
+  atlas?: FourBarAtlasData | MechanismAtlasData | null;
   onProgress?: (progress: SynthesisProgress) => void;
   shouldCancel?: () => boolean;
 }
@@ -34,27 +53,49 @@ export interface RunFourBarSynthesisResult {
   cancelled: boolean;
 }
 
-/**
- * Synchronous/cooperative 4-stage 4-bar synthesis pipeline.
- * Runs Stage 1 (atlas lookup) -> Stage 2 (jDE global search) -> Stage 3 (LM polish) -> Stage 4 (rank/dedupe/cognates).
- * Deterministic for a given seed when bounded by maxEvaluations (or single-threaded time budget).
- */
-export function runFourBarSynthesis(params: RunFourBarSynthesisParams): RunFourBarSynthesisResult {
-  const startTime = performance.now();
-  const { target, constraints, options, atlas, onProgress, shouldCancel } = params;
-  const resampled = preprocessTarget(target);
-  const bounds = deriveSearchBounds(resampled, constraints);
-  const evaluator = new FourBarEvaluator(resampled, target.placement, constraints, 256);
+export function preprocessTargetForSynthesis(target: TargetPath): ResampledTarget {
+  if (target.points.length >= 2) {
+    return preprocessTarget(target);
+  }
+  if (target.precision && target.precision.length >= 2) {
+    return preprocessTarget({
+      ...target,
+      closed: false,
+      points: target.precision.map((p) => p.point),
+    });
+  }
+  return preprocessTarget(target);
+}
 
+/**
+ * Synchronous/cooperative 4-stage synthesis pipeline for 4-bar, Watt II, or Stephenson III.
+ * Runs Stage 1 (atlas lookup) -> Stage 2 (jDE global search) -> Stage 3 (LM polish) -> Stage 4 (rank/dedupe/cognates).
+ */
+export function runMechanismSynthesis(
+  params: RunMechanismSynthesisParams,
+): RunFourBarSynthesisResult {
+  const startTime = performance.now();
+  const { mechanismType, target, constraints, options, atlas, onProgress, shouldCancel } = params;
+  const resampled = preprocessTargetForSynthesis(target);
+  const bounds = deriveSearchBoundsForMechanism(mechanismType, resampled, constraints);
+  const evaluator = new MechanismEvaluator(
+    mechanismType,
+    resampled,
+    target.placement,
+    constraints,
+    256,
+    target,
+  );
+
+  const dim = dimForMechanismType(mechanismType);
   const budgetMs = options.timeBudgetMs ?? EFFORT_BUDGET_MS[options.effort];
   const maxEvals = options.maxEvaluations ?? Infinity;
-  // Reserve ~12% of time budget for Stage 3 LM polish
   const searchBudgetMs = Math.max(250, budgetMs * 0.88);
-  const popSize = 10 * FOURBAR_DIM; // 90
+  const popSize = 10 * dim; // 90 for 4-bar, 150 for 6-bar
 
-  // Stage 1: Atlas lookup
+  // Stage 1: Atlas lookup (closed targets with a path)
   let atlasSeeds: AtlasSeed[] = [];
-  if (atlas && resampled.closed) {
+  if (atlas && resampled.closed && evaluator.hasPath) {
     onProgress?.({
       stage: 'atlas',
       progress: 0.02,
@@ -70,6 +111,7 @@ export function runFourBarSynthesis(params: RunFourBarSynthesisParams): RunFourB
   // Stage 2: jDE global search
   const island = new JDEIsland(
     {
+      mechanismType,
       popSize,
       seed: options.seed,
       bounds,
@@ -95,8 +137,11 @@ export function runFourBarSynthesis(params: RunFourBarSynthesisParams): RunFourB
     island.stepGeneration(evaluator);
 
     const best = island.pop[island.bestIndex]!;
-    // Early exit if already achieved ultra-tight feasible fit (< 0.05% RMS)
-    if (best.fitness.feasible && best.fitness.rmsMm < resampled.diagonal * 0.0005 && island.generation >= 30) {
+    if (
+      best.fitness.feasible &&
+      best.fitness.rmsMm < resampled.diagonal * 0.0005 &&
+      island.generation >= 30
+    ) {
       break;
     }
 
@@ -128,12 +173,12 @@ export function runFourBarSynthesis(params: RunFourBarSynthesisParams): RunFourB
   for (const ind of island.pop) {
     const f = createEmptyFitness();
     copyFitness(ind.fitness, f);
-    rawPool.push({ vector: new Float64Array(ind.x), branch: ind.branch, fitness: f });
+    rawPool.push({ vector: new Float64Array(ind.x), branches: [...ind.branches], fitness: f });
   }
   for (const seed of atlasSeeds.slice(0, 20)) {
     const f = createEmptyFitness();
     copyFitness(seed.fitness, f);
-    rawPool.push({ vector: new Float64Array(seed.vector), branch: seed.branch, fitness: f });
+    rawPool.push({ vector: new Float64Array(seed.vector), branches: [...seed.branches], fitness: f });
   }
 
   const prePolish = rankAndDedupeRaw(rawPool, resampled.diagonal, 10, 0.02);
@@ -151,7 +196,7 @@ export function runFourBarSynthesis(params: RunFourBarSynthesisParams): RunFourB
 
   const polishedRaw: RawCandidate[] = [];
   for (const cand of prePolish) {
-    const polished = polishFourBarLM(cand.vector, cand.branch, bounds, evaluator, {
+    const polished = polishMechanismLM(cand.vector, cand.branches, bounds, evaluator, {
       maxIterations: cancelled ? 10 : 28,
     });
     polishedRaw.push(polished);
@@ -182,6 +227,16 @@ export function runFourBarSynthesis(params: RunFourBarSynthesisParams): RunFourB
   };
 }
 
+/**
+ * Backward-compatible 4-bar synthesis pipeline wrapper.
+ */
+export function runFourBarSynthesis(params: RunFourBarSynthesisParams): RunFourBarSynthesisResult {
+  return runMechanismSynthesis({
+    ...params,
+    mechanismType: 'fourbar',
+  });
+}
+
 function collectRawFromIsland(
   island: JDEIsland,
   scaleRef: number,
@@ -190,35 +245,52 @@ function collectRawFromIsland(
   const list: RawCandidate[] = island.pop.map((ind) => {
     const f = createEmptyFitness();
     copyFitness(ind.fitness, f);
-    return { vector: new Float64Array(ind.x), branch: ind.branch, fitness: f };
+    return { vector: new Float64Array(ind.x), branches: [...ind.branches], fitness: f };
   });
   return rankAndDedupeRaw(list, scaleRef, maxCount, 0.02);
 }
 
 /**
  * IR-4: "Refine current" — runs only Stage 3 Levenberg-Marquardt starting from
- * the 4-bar linkage currently open in Forward mode.
+ * any mechanism (4-bar, Watt II, or Stephenson III) currently open in Forward mode.
  */
-export function refineFourBarCurrent(
-  currentParams: FourBarParams,
+export function refineCurrentMechanism(
+  currentMech: MechanismConfig,
   target: TargetPath,
   constraints: SynthesisConstraints,
 ): { candidate: SynthesisCandidate; evaluations: number; elapsedMs: number } {
   const startTime = performance.now();
-  const resampled = preprocessTarget(target);
-  const bounds = deriveSearchBounds(resampled, constraints);
-  const evaluator = new FourBarEvaluator(resampled, target.placement, constraints, 256);
+  const resampled = preprocessTargetForSynthesis(target);
+  const bounds = deriveSearchBoundsForMechanism(currentMech.type, resampled, constraints);
+  const evaluator = new MechanismEvaluator(
+    currentMech.type,
+    resampled,
+    target.placement,
+    constraints,
+    256,
+    target,
+  );
 
-  // Expand bounds if currentParams starts outside default target bounds
-  const startVec = fourBarToVector(currentParams);
-  for (let d = 0; d < FOURBAR_DIM; d++) {
-    if (startVec[d]! < bounds.min[d]!) bounds.min[d] = startVec[d]! - Math.abs(startVec[d]!) * 0.25 - 10;
-    if (startVec[d]! > bounds.max[d]!) bounds.max[d] = startVec[d]! + Math.abs(startVec[d]!) * 0.25 + 10;
+  const startVec = mechanismToVector(currentMech);
+  const dim = evaluator.dim;
+  for (let d = 0; d < dim; d++) {
+    // Do not relax locked dimensions (fixed pivots)
+    if (bounds.min[d]! === bounds.max[d]!) continue;
+    if (startVec[d]! < bounds.min[d]!) {
+      bounds.min[d] = startVec[d]! - Math.abs(startVec[d]!) * 0.25 - 10;
+    }
+    if (startVec[d]! > bounds.max[d]!) {
+      bounds.max[d] = startVec[d]! + Math.abs(startVec[d]!) * 0.25 + 10;
+    }
   }
 
-  const polished = polishFourBarLM(startVec, currentParams.branch, bounds, evaluator, {
-    maxIterations: 45,
-  });
+  const polished = polishMechanismLM(
+    startVec,
+    branchesOfMechanism(currentMech),
+    bounds,
+    evaluator,
+    { maxIterations: 45 },
+  );
 
   const candidate = finalizeCandidate(
     polished,
@@ -235,4 +307,19 @@ export function refineFourBarCurrent(
     evaluations: evaluator.evaluations,
     elapsedMs: performance.now() - startTime,
   };
+}
+
+/**
+ * Backward-compatible 4-bar Refine Current wrapper.
+ */
+export function refineFourBarCurrent(
+  currentParams: FourBarParams,
+  target: TargetPath,
+  constraints: SynthesisConstraints,
+): { candidate: SynthesisCandidate; evaluations: number; elapsedMs: number } {
+  return refineCurrentMechanism(
+    { type: 'fourbar', params: currentParams },
+    target,
+    constraints,
+  );
 }

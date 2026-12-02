@@ -1,10 +1,31 @@
 <script lang="ts">
-  import { sweepMechanism } from '@linkage-studio/core';
+  import { radToDeg, sweepMechanism, type MechanismType } from '@linkage-studio/core';
   import type { SynthesisCandidate } from '@linkage-studio/synth';
   import { inverse } from '../../state/inverse.svelte.js';
   import { studio } from '../../state/studio.svelte.js';
 
   let expandedCognates = $state<Record<string, boolean>>({});
+  let filterType = $state<'all' | MechanismType>('all');
+
+  const availableTypes = $derived.by<MechanismType[]>(() => {
+    const out: MechanismType[] = [];
+    for (const c of inverse.candidates) {
+      if (!out.includes(c.mechanismType)) out.push(c.mechanismType);
+    }
+    return out;
+  });
+
+  const filteredCandidates = $derived(
+    filterType === 'all'
+      ? inverse.candidates
+      : inverse.candidates.filter((c) => c.mechanismType === filterType),
+  );
+
+  function mechLabel(type: MechanismType): string {
+    if (type === 'fourbar') return '4-Bar';
+    if (type === 'watt2') return 'Watt II';
+    return 'Stephenson III';
+  }
 
   function toggleCognates(id: string) {
     expandedCognates = { ...expandedCognates, [id]: !expandedCognates[id] };
@@ -16,7 +37,7 @@
     viewBox: string;
   } {
     const t = inverse.resampledTarget;
-    const sweep = sweepMechanism({ type: 'fourbar', params: cand.params }, { numSamples: 96 });
+    const sweep = sweepMechanism(cand.mechanism, { numSamples: 96 });
     let minX = Infinity;
     let maxX = -Infinity;
     let minY = Infinity;
@@ -72,21 +93,35 @@
     </div>
   {:else}
     <div class="results-header">
-      <span>Top {inverse.candidates.length} distinct 4-bars</span>
+      <span>{filteredCandidates.length} candidate{filteredCandidates.length === 1 ? '' : 's'}</span>
       <label class="checkbox-inline">
         <input type="checkbox" bind:checked={inverse.showDeviationOverlay} />
         <span>Deviation plot</span>
       </label>
     </div>
 
+    {#if availableTypes.length > 1}
+      <div class="filter-bar">
+        <button type="button" class:active={filterType === 'all'} onclick={() => (filterType = 'all')}>
+          All ({inverse.candidates.length})
+        </button>
+        {#each availableTypes as t (t)}
+          <button type="button" class:active={filterType === t} onclick={() => (filterType = t)}>
+            {mechLabel(t)}
+          </button>
+        {/each}
+      </div>
+    {/if}
+
     <div class="cand-list">
-      {#each inverse.candidates as cand, idx (cand.id)}
+      {#each filteredCandidates as cand, idx (cand.id)}
         {@const isSelected = inverse.selectedCandidate?.id === cand.id && inverse.selectedCognateIndex === null}
         {@const thumb = buildThumbnailPaths(cand)}
         <div
           class="cand-card"
           class:selected={isSelected}
           data-candidate-rank={idx + 1}
+          data-mechanism-type={cand.mechanismType}
         >
           <div
             class="cand-main"
@@ -111,7 +146,7 @@
 
             <div class="cand-info">
               <div class="cand-title">
-                <strong>#{idx + 1} 4-Bar</strong>
+                <strong>#{idx + 1} {mechLabel(cand.mechanismType)}</strong>
                 {#if cand.feasible}
                   <span class="pill ok">Feasible</span>
                 {:else}
@@ -124,6 +159,12 @@
                 <span>Max: {cand.maxMm.toFixed(2)} mm</span>
                 <span>Min μ: {cand.minTransmissionAngleDeg.toFixed(1)}°</span>
                 <span>Box: {cand.footprint.width.toFixed(0)}×{cand.footprint.height.toFixed(0)} mm</span>
+                {#if cand.timingMaxMm !== undefined}
+                  <span>Timing: {cand.timingMaxMm.toFixed(2)} mm (θ₀={radToDeg(cand.theta0Rad).toFixed(1)}°)</span>
+                {/if}
+                {#if cand.precisionMaxMm !== undefined}
+                  <span>Prec max: {cand.precisionMaxMm.toFixed(3)} mm</span>
+                {/if}
               </div>
 
               {#if cand.softViolations.length > 0}
@@ -140,7 +181,7 @@
             <button
               type="button"
               class="btn-open-forward"
-              onclick={() => studio.loadFourBarFromSynthesis(cand.params)}
+              onclick={() => studio.loadMechanismFromSynthesis(cand.mechanism)}
             >
               Open in Forward Mode
             </button>
@@ -214,6 +255,27 @@
     justify-content: space-between;
     font-size: 11px;
     color: var(--text-secondary);
+  }
+
+  .filter-bar {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .filter-bar button {
+    padding: 3px 7px;
+    font-size: 10px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+  }
+
+  .filter-bar button.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
   }
 
   .checkbox-inline {

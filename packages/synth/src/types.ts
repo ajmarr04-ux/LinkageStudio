@@ -1,9 +1,15 @@
 import type {
   Bounds2D,
+  CrankDirection,
   FourBarParams,
+  GroundPivotId,
+  MechanismConfig,
   MechanismType,
+  PivotConstraint,
+  Stephenson3Params,
   TargetPath,
   Vec2,
+  Watt2Params,
 } from '@linkage-studio/core';
 
 export type EffortPreset = 'quick' | 'normal' | 'thorough';
@@ -17,16 +23,32 @@ export const EFFORT_BUDGET_MS: Record<EffortPreset, number> = {
 export interface SynthesisConstraints {
   /** Hard: crank rotates 360° continuously on one branch (default true) */
   fullRotation: boolean;
+  /** Hard: required crank rotation direction ('either' | 'ccw' | 'cw') */
+  crankDirection: CrankDirection;
   /** Hard: minimum link length in mm (default 2) */
   minLinkLength: number;
-  /** Hard: optional maximum link length & coupler offset |P| in mm */
+  /** Hard: optional maximum link length & rigid offsets in mm */
   maxLinkLength: number | null;
   /** Soft: maximum ratio longest/shortest link (default 20) */
   maxLengthRatio: number;
-  /** Soft: minimum transmission angle in degrees (default 30) */
+  /** Minimum transmission angle in degrees (default 30) */
   minTransmissionAngleDeg: number;
+  /** If true, minTransmissionAngleDeg is enforced as a hard constraint across all loops */
+  minTransmissionAngleHard: boolean;
   /** Hard: optional mechanism bounding box (all joints over full cycle) */
   boundingBox: Bounds2D | null;
+  /** If true, timing pins are enforced as hard tolerance constraints; otherwise soft penalty */
+  timingHard: boolean;
+  /** Tolerance for timing pin match in mm (default 0.5) */
+  timingToleranceMm: number;
+  /** If true, crank phase offset theta0 is locked to theta0Deg */
+  lockTheta0: boolean;
+  /** Locked crank phase offset in degrees (used when lockTheta0 = true) */
+  theta0Deg: number;
+  /** Hard tolerance for ordered precision points in mm (default 0.05) */
+  precisionToleranceMm: number;
+  /** Hard: optional per-ground-pivot region or exact fixed point (O2, O4, O6) */
+  pivotConstraints: Partial<Record<GroundPivotId, PivotConstraint>>;
 }
 
 export interface ConstraintWarning {
@@ -45,7 +67,8 @@ export interface CandidateCognate {
 export interface SynthesisCandidate {
   id: string;
   mechanismType: MechanismType;
-  params: FourBarParams;
+  mechanism: MechanismConfig;
+  params: FourBarParams | Watt2Params | Stephenson3Params;
   feasible: boolean;
   totalViolation: number;
   rmsMm: number;
@@ -59,6 +82,12 @@ export interface SynthesisCandidate {
   deviations: number[];
   /** Applied target scale if placement.scale === 'free' */
   matchedScale: number;
+  /** Recovered or locked crank phase offset theta0 in radians */
+  theta0Rad: number;
+  /** Max timing pin deviation in mm (when timing pins are active) */
+  timingMaxMm?: number;
+  /** Max precision point deviation in mm (when precision points are active) */
+  precisionMaxMm?: number;
   cognates?: CandidateCognate[];
 }
 
@@ -72,6 +101,8 @@ export interface SynthesisOptions {
   seed: number;
   /** Number of parallel islands (browser workers) */
   workerCount?: number;
+  /** Selected mechanism types to synthesize */
+  mechanismTypes?: MechanismType[];
 }
 
 export interface SynthesisProgress {
@@ -85,20 +116,28 @@ export interface SynthesisProgress {
 }
 
 export interface SearchBounds {
-  /** Lower bounds for 9D vector [O2x, O2y, O4x, O4y, a, b, c, Pu, Pv] */
+  /** Lower bounds for D-dimensional vector (9 for 4-bar, 15 for Watt II / Stephenson III) */
   min: Float64Array;
-  /** Upper bounds for 9D vector */
+  /** Upper bounds for D-dimensional vector */
   max: Float64Array;
 }
 
 export function defaultSynthesisConstraints(): SynthesisConstraints {
   return {
     fullRotation: true,
+    crankDirection: 'either',
     minLinkLength: 2,
     maxLinkLength: null,
     maxLengthRatio: 20,
     minTransmissionAngleDeg: 30,
+    minTransmissionAngleHard: false,
     boundingBox: null,
+    timingHard: true,
+    timingToleranceMm: 0.5,
+    lockTheta0: false,
+    theta0Deg: 0,
+    precisionToleranceMm: 0.05,
+    pivotConstraints: {},
   };
 }
 

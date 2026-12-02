@@ -2,10 +2,14 @@
   import { inverse } from '../../state/inverse.svelte.js';
   import { studio } from '../../state/studio.svelte.js';
 
-  const canRun = $derived(
-    !inverse.running && inverse.target !== null && inverse.target.points.length >= 3,
-  );
-  const canRefine = $derived(canRun && studio.mechanism.type === 'fourbar');
+  const canRun = $derived(inverse.canRunSynthesis);
+  const canRefine = $derived(canRun);
+
+  const mechOptions: Array<{ id: 'fourbar' | 'watt2' | 'stephenson3'; label: string }> = [
+    { id: 'fourbar', label: '4-Bar Linkage' },
+    { id: 'watt2', label: 'Watt II (6-Bar)' },
+    { id: 'stephenson3', label: 'Stephenson III (6-Bar)' },
+  ];
 
   // Build SVG sparkline path for best-error history
   const chartPath = $derived.by(() => {
@@ -27,27 +31,41 @@
   });
 
   async function handleRefineCurrent() {
-    if (studio.mechanism.type !== 'fourbar') return;
-    await inverse.refineCurrentFourBar(studio.mechanism.params);
+    await inverse.refineCurrentMechanism(studio.mechanism);
   }
 </script>
 
 <div class="inv-section">
   <div class="card">
-    <h4>Mechanism Types</h4>
+    <h4>Mechanism Types (Parallel)</h4>
     <div class="mech-checks">
-      <label class="checkbox-inline">
-        <input type="checkbox" checked disabled />
-        <span>4-Bar Linkage</span>
-      </label>
-      <label class="checkbox-inline disabled">
-        <input type="checkbox" disabled />
-        <span>Watt II (6-Bar) <span class="badge">M4</span></span>
-      </label>
-      <label class="checkbox-inline disabled">
-        <input type="checkbox" disabled />
-        <span>Stephenson III (6-Bar) <span class="badge">M4</span></span>
-      </label>
+      {#each mechOptions as opt (opt.id)}
+        {@const checked = inverse.selectedMechanismTypes.includes(opt.id)}
+        {@const st = inverse.atlasStatuses[opt.id]}
+        <label class="checkbox-inline">
+          <input
+            type="checkbox"
+            id="mech-type-{opt.id}"
+            checked={checked}
+            disabled={inverse.running || (checked && inverse.selectedMechanismTypes.length === 1)}
+            onchange={() => inverse.toggleMechanismType(opt.id)}
+          />
+          <span>{opt.label}</span>
+          {#if checked}
+            <span class="atlas-pill status-{st.state}" style="margin-left: auto">
+              {#if st.state === 'ready'}
+                {st.count.toLocaleString()} shapes
+              {:else if st.state === 'loading'}
+                Loading…
+              {:else if st.state === 'unavailable'}
+                DE only
+              {:else}
+                Atlas ready on run
+              {/if}
+            </span>
+          {/if}
+        </label>
+      {/each}
     </div>
   </div>
 
@@ -129,21 +147,6 @@
     </div>
   </div>
 
-  <div class="atlas-row">
-    <span class="atlas-label">Shape Atlas</span>
-    <span class="atlas-pill status-{inverse.atlasStatus.state}">
-      {#if inverse.atlasStatus.state === 'ready'}
-        Ready ({inverse.atlasStatus.count.toLocaleString()} shapes)
-      {:else if inverse.atlasStatus.state === 'loading'}
-        Loading atlas…
-      {:else if inverse.atlasStatus.state === 'unavailable'}
-        Global DE fallback
-      {:else}
-        Lazy-loaded on run
-      {/if}
-    </span>
-  </div>
-
   <div class="action-row">
     {#if !inverse.running}
       <button
@@ -159,7 +162,7 @@
         type="button"
         id="btn-refine-current"
         disabled={!canRefine}
-        title="Run local Levenberg-Marquardt polish starting from the current Forward-mode 4-bar"
+        title="Run local Levenberg-Marquardt polish starting from the current Forward-mode mechanism"
         onclick={() => void handleRefineCurrent()}
       >
         Refine Current

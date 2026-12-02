@@ -158,6 +158,24 @@
       >
         Move
       </button>
+      <button
+        type="button"
+        id="tool-timing"
+        class:active={inverse.targetTool === 'timing'}
+        onclick={() => (inverse.targetTool = 'timing')}
+        title="Click along target path to pin a crank angle"
+      >
+        Timing
+      </button>
+      <button
+        type="button"
+        id="tool-precision"
+        class:active={inverse.targetTool === 'precision'}
+        onclick={() => (inverse.targetTool = 'precision')}
+        title="Click canvas to place ordered precision points; drag to move"
+      >
+        Precision
+      </button>
     </div>
   </div>
 
@@ -166,22 +184,32 @@
       Click empty canvas to add spline points. Drag handles to adjust; right-click a handle to remove it.
     {:else if inverse.targetTool === 'freehand'}
       Click and drag on the canvas to sketch a curve. Release to smooth into an editable spline.
+    {:else if inverse.targetTool === 'timing'}
+      Click near any point on the target path to add a crank-angle timing pin.
+    {:else if inverse.targetTool === 'precision'}
+      Click on the canvas to add ordered precision points (up to 9 untimed / 5 timed for 4-bars). Drag to move.
     {:else}
       Drag the target path on the canvas to reposition it.
     {/if}
   </p>
 
   <div class="row-between">
-    <span class="field-label">Quick Samples</span>
+    <span class="field-label">Samples</span>
     <div class="btn-row">
       <button type="button" id="sample-oval" onclick={() => { inverse.loadSampleTarget('oval'); studio.requestFitView(); }}>
         Oval
       </button>
+      <button type="button" id="sample-open-arc" onclick={() => { inverse.loadSampleTarget('open-arc'); studio.requestFitView(); }}>
+        Open Arc
+      </button>
       <button type="button" id="sample-crank" onclick={() => { inverse.loadSampleTarget('crank-rocker'); studio.requestFitView(); }}>
         4-Bar
       </button>
-      <button type="button" id="sample-hoeken" onclick={() => { inverse.loadSampleTarget('hoeken'); studio.requestFitView(); }}>
-        Hoeken
+      <button type="button" id="sample-watt2" onclick={() => { inverse.loadSampleTarget('watt2'); studio.requestFitView(); }}>
+        Watt II
+      </button>
+      <button type="button" id="sample-stephenson3" onclick={() => { inverse.loadSampleTarget('stephenson3'); studio.requestFitView(); }}>
+        Steph III
       </button>
       <button type="button" class="btn-ghost" onclick={() => inverse.clearTarget()}>
         Clear
@@ -222,6 +250,93 @@
           ↻15°
         </button>
       </div>
+    </div>
+
+    <div class="subsection">
+      <div class="row-between">
+        <h4>Timing Pins ({inverse.target.timing?.length ?? 0})</h4>
+        <div class="btn-row">
+          <button
+            type="button"
+            id="btn-uniform-timing"
+            onclick={() => inverse.applyUniformSpeedTiming(12)}
+            title="Pin 12 evenly spaced points to uniform crank angles"
+          >
+            Uniform speed
+          </button>
+          {#if (inverse.target.timing?.length ?? 0) > 0}
+            <button type="button" class="btn-ghost" onclick={() => inverse.clearTimingPins()}>
+              Clear
+            </button>
+          {/if}
+        </div>
+      </div>
+      {#if inverse.target.timing && inverse.target.timing.length > 0}
+        <div class="pin-list">
+          {#each inverse.target.timing as pin, pIdx (pIdx)}
+            <div class="pin-row">
+              <span class="pin-label">Pt #{pin.index}</span>
+              <label class="pin-theta">
+                <span>θ</span>
+                <input
+                  type="number"
+                  step="5"
+                  value={pin.theta}
+                  onchange={(e) => {
+                    const v = Number((e.currentTarget as HTMLInputElement).value);
+                    if (Number.isFinite(v)) inverse.updateTimingPin(pIdx, v);
+                  }}
+                />
+                <span>°</span>
+              </label>
+              <button type="button" class="btn-ghost" onclick={() => inverse.removeTimingPin(pIdx)} title="Remove timing pin">
+                ×
+              </button>
+            </div>
+          {/each}
+        </div>
+      {:else}
+        <p class="hint">No timing pins (shape-only). Use the Timing tool or Uniform speed to add pins.</p>
+      {/if}
+    </div>
+
+    <div class="subsection">
+      <div class="row-between">
+        <h4>Precision Points ({inverse.target.precision?.length ?? 0})</h4>
+        <button
+          type="button"
+          class:active={inverse.targetTool === 'precision'}
+          onclick={() => (inverse.targetTool = inverse.targetTool === 'precision' ? 'spline' : 'precision')}
+        >
+          {inverse.targetTool === 'precision' ? 'Placing…' : '+ Place on Canvas'}
+        </button>
+      </div>
+      {#if inverse.target.precision && inverse.target.precision.length > 0}
+        <div class="pin-list">
+          {#each inverse.target.precision as pr, prIdx (prIdx)}
+            <div class="pin-row">
+              <span class="pin-label">P{prIdx + 1} ({pr.point[0].toFixed(0)}, {pr.point[1].toFixed(0)})</span>
+              <label class="pin-theta">
+                <span>θ</span>
+                <input
+                  type="number"
+                  step="5"
+                  placeholder="any"
+                  value={pr.theta ?? ''}
+                  onchange={(e) => {
+                    const raw = (e.currentTarget as HTMLInputElement).value.trim();
+                    inverse.updatePrecisionPointTheta(prIdx, raw === '' ? undefined : Number(raw));
+                  }}
+                />
+                <span>°</span>
+              </label>
+              <button type="button" class="btn-ghost" onclick={() => inverse.removePrecisionPoint(prIdx)} title="Remove precision point">
+                ×
+              </button>
+            </div>
+          {/each}
+        </div>
+      {/if}
     </div>
 
     <div class="subsection">
@@ -544,6 +659,49 @@
     background: var(--bg-surface);
     color: var(--text-primary);
     box-sizing: border-box;
+  }
+
+  .pin-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 140px;
+    overflow-y: auto;
+  }
+
+  .pin-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 3px 6px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface-subtle);
+    border: 1px solid var(--border);
+    font-size: 11px;
+  }
+
+  .pin-label {
+    font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
+  }
+
+  .pin-theta {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    margin-left: auto;
+    color: var(--text-muted);
+  }
+
+  .pin-theta input {
+    width: 52px;
+    height: 20px;
+    padding: 0 4px;
+    font-size: 11px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
   }
 
   .err-banner {

@@ -206,11 +206,42 @@ export function parseSession(raw: unknown): SessionDocument {
           scale: pObj['scale'] === 'free' ? 'free' : 'fixed',
         };
       }
+      let timing: SessionTarget['timing'];
+      if (Array.isArray(tr['timing'])) {
+        timing = [];
+        for (const item of tr['timing']) {
+          if (item && typeof item === 'object') {
+            const o = item as Record<string, unknown>;
+            if (isFiniteNum(o['index']) && isFiniteNum(o['theta'])) {
+              timing.push({ index: Math.max(0, Math.round(o['index'])), theta: o['theta'] });
+            }
+          }
+        }
+      }
+      let precision: SessionTarget['precision'];
+      if (Array.isArray(tr['precision'])) {
+        precision = [];
+        for (let i = 0; i < tr['precision'].length; i++) {
+          const item = tr['precision'][i];
+          if (item && typeof item === 'object') {
+            const o = item as Record<string, unknown>;
+            if (Array.isArray(o['point'])) {
+              const pt = parseVec2(o['point'], `target.precision[${i}].point`);
+              precision.push({
+                point: pt,
+                ...(isFiniteNum(o['theta']) ? { theta: o['theta'] } : {}),
+              });
+            }
+          }
+        }
+      }
       target = {
         closed: tr['closed'] !== false,
         ...(typeof tr['source'] === 'string' ? { source: tr['source'] } : {}),
         ...(controlPoints ? { controlPoints } : {}),
         points: pts,
+        ...(timing && timing.length > 0 ? { timing } : {}),
+        ...(precision && precision.length > 0 ? { precision } : {}),
         ...(placement ? { placement } : {}),
       };
     }
@@ -221,6 +252,9 @@ export function parseSession(raw: unknown): SessionDocument {
     const cr = obj['constraints'] as Record<string, unknown>;
     constraints = {};
     if (typeof cr['fullRotation'] === 'boolean') constraints.fullRotation = cr['fullRotation'];
+    if (cr['crankDirection'] === 'cw' || cr['crankDirection'] === 'ccw' || cr['crankDirection'] === 'either') {
+      constraints.crankDirection = cr['crankDirection'];
+    }
     if (isFiniteNum(cr['minLinkLength']) && cr['minLinkLength'] > 0) {
       constraints.minLinkLength = cr['minLinkLength'];
     }
@@ -237,6 +271,9 @@ export function parseSession(raw: unknown): SessionDocument {
     if (isFiniteNum(cr['minTransmissionAngleDeg']) && cr['minTransmissionAngleDeg'] >= 0) {
       constraints.minTransmissionAngleDeg = cr['minTransmissionAngleDeg'];
     }
+    if (typeof cr['minTransmissionAngleHard'] === 'boolean') {
+      constraints.minTransmissionAngleHard = cr['minTransmissionAngleHard'];
+    }
     const boxRaw = cr['boundingBox'] ?? cr['box'];
     if (boxRaw === null) {
       constraints.boundingBox = null;
@@ -245,6 +282,38 @@ export function parseSession(raw: unknown): SessionDocument {
         parseVec2(boxRaw[0], 'constraints.boundingBox[0]'),
         parseVec2(boxRaw[1], 'constraints.boundingBox[1]'),
       ];
+    }
+    if (typeof cr['timingHard'] === 'boolean') constraints.timingHard = cr['timingHard'];
+    if (isFiniteNum(cr['timingToleranceMm']) && cr['timingToleranceMm'] > 0) {
+      constraints.timingToleranceMm = cr['timingToleranceMm'];
+    }
+    if (typeof cr['lockTheta0'] === 'boolean') constraints.lockTheta0 = cr['lockTheta0'];
+    if (isFiniteNum(cr['theta0Deg'])) constraints.theta0Deg = cr['theta0Deg'];
+    if (isFiniteNum(cr['precisionToleranceMm']) && cr['precisionToleranceMm'] > 0) {
+      constraints.precisionToleranceMm = cr['precisionToleranceMm'];
+    }
+    if (cr['pivotConstraints'] && typeof cr['pivotConstraints'] === 'object') {
+      const pcRaw = cr['pivotConstraints'] as Record<string, unknown>;
+      const parsedPc: NonNullable<SessionConstraints['pivotConstraints']> = {};
+      for (const pid of ['O2', 'O4', 'O6'] as const) {
+        const entry = pcRaw[pid];
+        if (!entry || typeof entry !== 'object') continue;
+        const eo = entry as Record<string, unknown>;
+        if (eo['kind'] === 'fixed' && Array.isArray(eo['point'])) {
+          parsedPc[pid] = { kind: 'fixed', point: parseVec2(eo['point'], `constraints.pivotConstraints.${pid}.point`) };
+        } else if (eo['kind'] === 'region' && Array.isArray(eo['box']) && eo['box'].length === 2) {
+          parsedPc[pid] = {
+            kind: 'region',
+            box: [
+              parseVec2(eo['box'][0], `constraints.pivotConstraints.${pid}.box[0]`),
+              parseVec2(eo['box'][1], `constraints.pivotConstraints.${pid}.box[1]`),
+            ],
+          };
+        }
+      }
+      if (Object.keys(parsedPc).length > 0) {
+        constraints.pivotConstraints = parsedPc;
+      }
     }
   }
 

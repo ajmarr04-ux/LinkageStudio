@@ -1,5 +1,6 @@
 <script lang="ts">
   import { degToRad, radToDeg, TWO_PI } from '@linkage-studio/core';
+  import { inverse } from '../state/inverse.svelte.js';
   import { studio } from '../state/studio.svelte.js';
 
   const thetaDeg = $derived(radToDeg(studio.theta));
@@ -40,6 +41,23 @@
       loop: dp.dyadIndex + 1,
     })),
   );
+
+  const timingPinPercents = $derived.by(() => {
+    const pins: Array<{ pct: number; deg: number }> = [];
+    const t = inverse.target;
+    if (!t) return pins;
+    for (const tm of t.timing ?? []) {
+      const norm = ((tm.theta % 360) + 360) % 360;
+      pins.push({ pct: (norm / 360) * 100, deg: tm.theta });
+    }
+    for (const pr of t.precision ?? []) {
+      if (pr.theta !== undefined) {
+        const norm = ((pr.theta % 360) + 360) % 360;
+        pins.push({ pct: (norm / 360) * 100, deg: pr.theta });
+      }
+    }
+    return pins;
+  });
 </script>
 
 <footer class="crank-strip" aria-label="Crank animation controls">
@@ -115,6 +133,13 @@
             class:loop2={dp.loop === 2}
             style="left: {dp.pct}%"
             title="Loop {dp.loop} limit ({dp.kind}) at {dp.deg}°"
+          ></div>
+        {/each}
+        {#each timingPinPercents as tp, idx (idx)}
+          <div
+            class="track-timing-pin"
+            style="left: {tp.pct}%"
+            title="Timing pin at {tp.deg.toFixed(0)}°"
           ></div>
         {/each}
       </div>
@@ -243,6 +268,15 @@
 
   .track-deadpoint.loop2 {
     background: var(--warning);
+  }
+
+  .track-timing-pin {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 3px;
+    background: #f59e0b;
+    transform: translateX(-1.5px);
   }
 
   .track-container input[type='range'] {

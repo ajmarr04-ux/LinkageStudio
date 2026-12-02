@@ -10,9 +10,29 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const ROOT = resolve(__dirname, '../..');
 
+const DEFAULT_COUNTS = {
+  fourbar: 150_000,
+  watt2: 100_000,
+  stephenson3: 100_000,
+};
+
+const SMALL_COUNTS = {
+  fourbar: 15_000,
+  watt2: 8_000,
+  stephenson3: 8_000,
+};
+
+const PARAM_COUNTS = {
+  fourbar: 5,
+  watt2: 11,
+  stephenson3: 11,
+};
+
 function parseArgs(argv) {
   const args = {
-    count: 150_000,
+    types: ['fourbar', 'watt2', 'stephenson3'],
+    preset: 'full',
+    countOverride: null,
     seed: 20261201,
     workers: Math.max(1, Math.min(8, cpus().length)),
     outDir: join(ROOT, 'apps/web/public/atlas'),
@@ -20,11 +40,21 @@ function parseArgs(argv) {
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--preset' && argv[i + 1] === 'small') {
-      args.count = 15_000;
+    if (a === '--type' && argv[i + 1]) {
+      const t = argv[i + 1];
+      if (t === 'all') {
+        args.types = ['fourbar', 'watt2', 'stephenson3'];
+      } else if (t === 'fourbar' || t === 'watt2' || t === 'stephenson3') {
+        args.types = [t];
+      } else {
+        throw new Error(`Unknown --type: ${t}`);
+      }
+      i++;
+    } else if (a === '--preset' && argv[i + 1] === 'small') {
+      args.preset = 'small';
       i++;
     } else if (a === '--count' && argv[i + 1]) {
-      args.count = Number.parseInt(argv[i + 1], 10);
+      args.countOverride = Number.parseInt(argv[i + 1], 10);
       i++;
     } else if (a === '--seed' && argv[i + 1]) {
       args.seed = Number.parseInt(argv[i + 1], 10);
@@ -41,10 +71,9 @@ function parseArgs(argv) {
 }
 
 if (!isMainThread) {
-  // Worker thread: import bundled ESM module and generate chunk
-  const { bundleUrl, targetCount, seed, dedupeL2 } = workerData;
+  const { bundleUrl, mechanismType, targetCount, seed, dedupeL2 } = workerData;
   const mod = await import(bundleUrl);
-  const chunk = mod.generateFourBarAtlasChunk({
+  const chunk = mod.generateMechanismAtlasChunk(mechanismType, {
     targetCount,
     seed,
     dedupeL2,
@@ -61,64 +90,29 @@ if (!isMainThread) {
   process.exit(0);
 }
 
-async function main() {
-  const opts = parseArgs(process.argv.slice(2));
+async function generateOneType(mechanismType, targetCount, opts, bundleUrl, encodeMechanismAtlasBinary) {
   const t0 = performance.now();
-
-  // Resolve esbuild via vite (installed in apps/web) under pnpm's strict node_modules layout
-  const { createRequire } = await import('node:module');
-  const webReq = createRequire(join(ROOT, 'apps/web/package.json'));
-  const vitePkg = webReq.resolve('vite/package.json');
-  const viteReq = createRequire(vitePkg);
-  const { build } = viteReq('esbuild');
-  const tmpBundle = join(tmpdir(), `linkage-atlas-gen-${process.pid}.mjs`);
-
-  await build({
-    entryPoints: [join(ROOT, 'packages/synth/src/atlasGen.ts')],
-    outfile: tmpBundle,
-    bundle: true,
-    format: 'esm',
-    platform: 'node',
-    target: 'node22',
-    minify: false,
-  });
-
-  const bundleUrl = pathToFileURL(tmpBundle).href;
-  const mod = await import(bundleUrl);
-  const { encodeFourBarAtlasBinary } = await import(
-    pathToFileURL(
-      await (async () => {
-        const tmpCore = join(tmpdir(), `linkage-core-atlas-${process.pid}.mjs`);
-        await build({
-          entryPoints: [join(ROOT, 'packages/core/src/atlasFormat.ts')],
-          outfile: tmpCore,
-          bundle: true,
-          format: 'esm',
-          platform: 'node',
-          target: 'node22',
-        });
-        return tmpCore;
-      })(),
-    ).href
-  );
+  const typeSeedOffset = mechanismType === 'fourbar' ? 0 : mechanismType === 'watt2' ? 10007 : 20011;
+  const baseSeed = (opts.seed + typeSeedOffset) >>> 0;
 
   console.log(
-    `Generating 4-bar atlas: target=${opts.count.toLocaleString()} entries, seed=${opts.seed}, workers=${opts.workers}`,
+    `Generating ${mechanismType} atlas: target=${targetCount.toLocaleString()} entries, seed=${baseSeed}, workers=${opts.workers}`,
   );
 
-  const perWorker = Math.ceil(opts.count / opts.workers);
+  const perWorker = Math.ceil(targetCount / opts.workers);
   const workerPromises = [];
   for (let w = 0; w < opts.workers; w++) {
     const countForWorker =
-      w === opts.workers - 1 ? opts.count - perWorker * (opts.workers - 1) : perWorker;
+      w === opts.workers - 1 ? targetCount - perWorker * (opts.workers - 1) : perWorker;
     if (countForWorker <= 0) continue;
     workerPromises.push(
       new Promise((resolveWorker, rejectWorker) => {
         const worker = new Worker(__filename, {
           workerData: {
             bundleUrl,
+            mechanismType,
             targetCount: countForWorker,
-            seed: (opts.seed + w * 2654435761) >>> 0,
+            seed: (baseSeed + w * 2654435761) >>> 0,
             dedupeL2: opts.dedupeL2,
           },
         });
@@ -132,7 +126,7 @@ async function main() {
   const totalCount = chunks.reduce((acc, c) => acc + c.count, 0);
 
   const sigDim = 12;
-  const paramCount = 5;
+  const paramCount = PARAM_COUNTS[mechanismType];
   const allSigs = new Uint8Array(totalCount * sigDim);
   const allParams = new Float32Array(totalCount * paramCount);
   const allBranches = new Int8Array(totalCount);
@@ -145,43 +139,98 @@ async function main() {
     offset += c.count;
   }
 
-  const binary = encodeFourBarAtlasBinary(allSigs, allParams, allBranches, opts.seed);
+  const binary = encodeMechanismAtlasBinary(mechanismType, allSigs, allParams, allBranches, baseSeed);
   const sha256 = createHash('sha256').update(binary).digest('hex');
   const gzipped = gzipSync(binary, { level: 9 });
 
-  mkdirSync(opts.outDir, { recursive: true });
-  const binPath = join(opts.outDir, 'fourbar.atlas.bin');
-  const manifestPath = join(opts.outDir, 'manifest.json');
+  const fileName = `${mechanismType}.atlas.bin`;
+  const binPath = join(opts.outDir, fileName);
   writeFileSync(binPath, binary);
-
-  const manifest = {
-    version: 1,
-    mechanism: 'fourbar',
-    seed: opts.seed,
-    count: totalCount,
-    file: 'fourbar.atlas.bin',
-    rawBytes: binary.byteLength,
-    gzipBytes: gzipped.byteLength,
-    sha256,
-  };
-  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
-
-  // Cleanup temp bundle
-  rmSync(tmpBundle, { force: true });
-  rmSync(join(tmpdir(), `linkage-core-atlas-${process.pid}.mjs`), { force: true });
 
   const elapsedSec = ((performance.now() - t0) / 1000).toFixed(2);
   const rawMB = (binary.byteLength / (1024 * 1024)).toFixed(2);
   const gzMB = (gzipped.byteLength / (1024 * 1024)).toFixed(2);
   console.log(
-    `Atlas written: ${totalCount.toLocaleString()} entries in ${elapsedSec}s (${rawMB} MB raw, ${gzMB} MB gzip)`,
+    `  ${mechanismType}: ${totalCount.toLocaleString()} entries in ${elapsedSec}s (${rawMB} MB raw, ${gzMB} MB gzip)`,
   );
 
   if (gzipped.byteLength > 3 * 1024 * 1024) {
-    console.error(`ERROR: Atlas gzip size (${gzMB} MB) exceeds 3.00 MB budget!`);
+    console.error(`ERROR: ${mechanismType} atlas gzip size (${gzMB} MB) exceeds 3.00 MB budget!`);
     process.exit(1);
   }
-  void mod;
+
+  return {
+    version: 1,
+    mechanism: mechanismType,
+    seed: baseSeed,
+    count: totalCount,
+    file: fileName,
+    rawBytes: binary.byteLength,
+    gzipBytes: gzipped.byteLength,
+    sha256,
+  };
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const { createRequire } = await import('node:module');
+  const webReq = createRequire(join(ROOT, 'apps/web/package.json'));
+  const vitePkg = webReq.resolve('vite/package.json');
+  const viteReq = createRequire(vitePkg);
+  const { build } = viteReq('esbuild');
+
+  const tmpBundle = join(tmpdir(), `linkage-atlas-gen-${process.pid}.mjs`);
+  const tmpCore = join(tmpdir(), `linkage-core-atlas-${process.pid}.mjs`);
+
+  await build({
+    entryPoints: [join(ROOT, 'packages/synth/src/atlasGen.ts')],
+    outfile: tmpBundle,
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    target: 'node22',
+    minify: false,
+  });
+
+  await build({
+    entryPoints: [join(ROOT, 'packages/core/src/atlasFormat.ts')],
+    outfile: tmpCore,
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    target: 'node22',
+  });
+
+  const bundleUrl = pathToFileURL(tmpBundle).href;
+  const { encodeMechanismAtlasBinary } = await import(pathToFileURL(tmpCore).href);
+
+  mkdirSync(opts.outDir, { recursive: true });
+  const atlases = {};
+
+  for (const mechType of opts.types) {
+    const baseCounts = opts.preset === 'small' ? SMALL_COUNTS : DEFAULT_COUNTS;
+    const targetCount = opts.countOverride ?? baseCounts[mechType];
+    atlases[mechType] = await generateOneType(
+      mechType,
+      targetCount,
+      opts,
+      bundleUrl,
+      encodeMechanismAtlasBinary,
+    );
+  }
+
+  const manifestPath = join(opts.outDir, 'manifest.json');
+  const primary = atlases.fourbar ?? Object.values(atlases)[0];
+  const manifest = {
+    version: 1,
+    seed: opts.seed,
+    ...(primary ? { mechanism: primary.mechanism, count: primary.count, file: primary.file } : {}),
+    atlases,
+  };
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+
+  rmSync(tmpBundle, { force: true });
+  rmSync(tmpCore, { force: true });
 }
 
 main().catch((err) => {

@@ -304,29 +304,23 @@ class StudioStore {
     }
   }
 
-  loadFourBarFromSynthesis(params: FourBarParams): void {
+  loadMechanismFromSynthesis(mech: MechanismConfig): void {
     this.commitTransaction();
     this.pushUndo(cloneMechanism(this.mechanism));
-    this.mechanism = {
-      type: 'fourbar',
-      params: {
-        O2: [params.O2[0], params.O2[1]],
-        O4: [params.O4[0], params.O4[1]],
-        a: params.a,
-        b: params.b,
-        c: params.c,
-        P: [params.P[0], params.P[1]],
-        branch: params.branch,
-        theta0: params.theta0,
-      },
-    };
+    this.mechanism = cloneMechanism(mech);
     this.presetId = null;
     this.selectedJoint = null;
     this.showTargetReference = true;
     this.mode = 'forward';
     this.ensureAssembledAngle();
     this.requestFitView();
-    this.showNotice('Loaded synthesized linkage into Forward mode', 'success');
+    const label =
+      mech.type === 'fourbar' ? '4-bar' : mech.type === 'watt2' ? 'Watt II' : 'Stephenson III';
+    this.showNotice(`Loaded synthesized ${label} into Forward mode`, 'success');
+  }
+
+  loadFourBarFromSynthesis(params: FourBarParams): void {
+    this.loadMechanismFromSynthesis({ type: 'fourbar', params });
   }
 
   toSessionDocument(): SessionDocument {

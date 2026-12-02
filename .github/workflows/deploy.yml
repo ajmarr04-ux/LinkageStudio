@@ -41,16 +41,16 @@ jobs:
       - name: Core & synthesis tests
         run: pnpm test
 
-      - name: Restore cached shape atlas
+      - name: Restore cached shape atlases
         id: atlas-cache
         uses: actions/cache@v4
         with:
           path: apps/web/public/atlas
-          key: atlas-v1-${{ hashFiles('packages/core/**', 'packages/synth/src/atlasGen.ts', 'tools/atlas/**') }}
+          key: atlas-v2-${{ hashFiles('packages/core/**', 'packages/synth/src/atlasGen.ts', 'tools/atlas/**') }}
 
-      - name: Generate 4-bar shape atlas (on cache miss)
+      - name: Generate 4-bar and 6-bar shape atlases (on cache miss)
         if: steps.atlas-cache.outputs.cache-hit != 'true'
-        run: pnpm atlas:build --count 150000 --seed 20261201
+        run: pnpm atlas:build --type all --seed 20261201
 
       - name: Build for GitHub Pages
         env:

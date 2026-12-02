@@ -1,11 +1,11 @@
-import { isFourBarCrankGrashofFast, type Branch } from '@linkage-studio/core';
+import { isFourBarCrankGrashofFast, type Branch, type MechanismType } from '@linkage-studio/core';
 import type { AtlasSeed } from './atlas.js';
-import { FOURBAR_DIM } from './constraints.js';
+import { branchCountForMechanismType, dimForMechanismType } from './constraints.js';
 import {
   copyFitness,
   createEmptyFitness,
-  FourBarEvaluator,
   isBetterDeb,
+  MechanismEvaluator,
   type FitnessResult,
 } from './fitness.js';
 import { SeededRNG } from './prng.js';
@@ -13,13 +13,14 @@ import type { SearchBounds } from './types.js';
 
 export interface DEIndividual {
   x: Float64Array;
-  branch: Branch;
+  branches: Branch[];
   F: number;
   CR: number;
   fitness: FitnessResult;
 }
 
 export interface JDEConfig {
+  mechanismType: MechanismType;
   popSize: number;
   seed: number;
   bounds: SearchBounds;
@@ -28,10 +29,14 @@ export interface JDEConfig {
 
 /**
  * Self-adaptive Differential Evolution (jDE, current-to-best/1/bin) with Deb's feasibility rules.
- * Supports seeding from Stage 1 atlas matches, Grashof-biased random initialization,
- * and island migration (exportBest / importMigrants).
+ * Generalized for 4-bar (9D, 1 branch) and 6-bars (15D, 2 branches).
+ * Supports seeding from Stage 1 atlas matches, Grashof + Loop-2-aware random initialization,
+ * locked dimensions (fixed pivots), and island migration.
  */
 export class JDEIsland {
+  readonly mechanismType: MechanismType;
+  readonly dim: number;
+  readonly branchCount: number;
   readonly pop: DEIndividual[];
   readonly rng: SeededRNG;
   readonly bounds: SearchBounds;
@@ -39,41 +44,48 @@ export class JDEIsland {
   generation = 0;
   bestIndex = 0;
 
-  private readonly trialVec = new Float64Array(FOURBAR_DIM);
+  private readonly trialVec: Float64Array;
   private readonly trialFit = createEmptyFitness();
 
   constructor(
     config: JDEConfig,
-    evaluator: FourBarEvaluator,
+    evaluator: MechanismEvaluator,
     atlasSeeds: readonly AtlasSeed[] = [],
   ) {
+    this.mechanismType = config.mechanismType;
+    this.dim = dimForMechanismType(config.mechanismType);
+    this.branchCount = branchCountForMechanismType(config.mechanismType);
     this.rng = new SeededRNG(config.seed);
     this.bounds = config.bounds;
     this.fullRotation = config.fullRotation;
+    this.trialVec = new Float64Array(this.dim);
     this.pop = new Array(config.popSize);
 
     const seedCount = Math.min(atlasSeeds.length, Math.floor(config.popSize * 0.75));
 
     for (let i = 0; i < config.popSize; i++) {
-      const x = new Float64Array(FOURBAR_DIM);
-      let branch: Branch = this.rng.next() < 0.5 ? 1 : -1;
+      const x = new Float64Array(this.dim);
+      let branches: Branch[] =
+        this.branchCount === 1
+          ? [this.rng.next() < 0.5 ? 1 : -1]
+          : [this.rng.next() < 0.5 ? 1 : -1, this.rng.next() < 0.5 ? 1 : -1];
       const fitness = createEmptyFitness();
 
       if (i < seedCount) {
         const s = atlasSeeds[i]!;
-        for (let d = 0; d < FOURBAR_DIM; d++) {
+        for (let d = 0; d < this.dim; d++) {
           x[d] = this.clamp(d, s.vector[d]!);
         }
-        branch = s.branch;
-        evaluator.evaluate(x, branch, fitness);
+        branches = [...s.branches];
+        evaluator.evaluate(x, branches, fitness);
       } else {
         this.sampleRandomIndividual(x);
-        evaluator.evaluate(x, branch, fitness);
+        evaluator.evaluate(x, branches, fitness);
       }
 
       this.pop[i] = {
         x,
-        branch,
+        branches,
         F: 0.5,
         CR: 0.9,
         fitness,
@@ -93,34 +105,53 @@ export class JDEIsland {
 
   /**
    * Sample a random individual inside bounds; when fullRotation is enabled,
-   * retry up to 20 times to start inside the Grashof full-rotation region.
+   * bias Loop 1 into the Grashof region and (for 6-bars) bias Loop 2 lengths so Loop 2 assembles.
    */
   private sampleRandomIndividual(out: Float64Array): void {
     const min = this.bounds.min;
     const max = this.bounds.max;
+    const is6 = this.mechanismType !== 'fourbar';
+    const aIdx = is6 ? 6 : 4;
+    const bIdx = is6 ? 7 : 5;
+    const cIdx = is6 ? 8 : 6;
     const maxAttempts = this.fullRotation ? 24 : 1;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      for (let d = 0; d < FOURBAR_DIM; d++) {
+      for (let d = 0; d < this.dim; d++) {
         out[d] = this.rng.range(min[d]!, max[d]!);
       }
       if (!this.fullRotation) return;
       const dist = Math.hypot(out[2]! - out[0]!, out[3]! - out[1]!);
-      if (isFourBarCrankGrashofFast(dist, out[4]!, out[5]!, out[6]!)) {
+      if (isFourBarCrankGrashofFast(dist, out[aIdx]!, out[bIdx]!, out[cIdx]!)) {
+        if (is6) {
+          // Bias Loop 2 bar lengths (indices 11, 12) to comfortably span |O6 - O4|
+          const d46 = Math.hypot(out[4]! - out[2]!, out[5]! - out[3]!);
+          const drvMag = Math.hypot(out[9]!, out[10]!);
+          const approxSpan = Math.max(min[11]!, d46 * 0.75 + drvMag * 0.4);
+          out[11] = this.clamp(11, approxSpan * this.rng.range(0.6, 1.3));
+          out[12] = this.clamp(12, approxSpan * this.rng.range(0.6, 1.3));
+        }
         return;
       }
     }
 
-    // Fallback: explicitly shrink crank a so it satisfies Grashof
-    const dist = Math.max(min[4]!, Math.hypot(out[2]! - out[0]!, out[3]! - out[1]!));
-    const b = out[5]!;
-    const c = out[6]!;
+    // Fallback: explicitly shrink crank a so Loop 1 satisfies Grashof
+    const dist = Math.max(min[aIdx]!, Math.hypot(out[2]! - out[0]!, out[3]! - out[1]!));
+    const b = out[bIdx]!;
+    const c = out[cIdx]!;
     const maxA = Math.min(dist, b, c) * 0.7;
     const sumBC = b + c;
     const diffBC = Math.abs(b - c);
     const feasibleA = Math.min(maxA, (sumBC - dist) * 0.45, (dist - diffBC) * 0.45);
-    if (feasibleA > min[4]!) {
-      out[4] = this.rng.range(min[4]!, feasibleA);
+    if (feasibleA > min[aIdx]!) {
+      out[aIdx] = this.rng.range(min[aIdx]!, feasibleA);
+    }
+    if (is6) {
+      const d46 = Math.hypot(out[4]! - out[2]!, out[5]! - out[3]!);
+      const drvMag = Math.hypot(out[9]!, out[10]!);
+      const approxSpan = Math.max(min[11]!, d46 * 0.8 + drvMag * 0.45);
+      out[11] = this.clamp(11, approxSpan * this.rng.range(0.7, 1.3));
+      out[12] = this.clamp(12, approxSpan * this.rng.range(0.7, 1.3));
     }
   }
 
@@ -137,11 +168,12 @@ export class JDEIsland {
   /**
    * Advance the jDE island by one generation (current-to-best/1/bin with self-adaptive F and CR).
    */
-  stepGeneration(evaluator: FourBarEvaluator): void {
+  stepGeneration(evaluator: MechanismEvaluator): void {
     const n = this.pop.length;
     const best = this.pop[this.bestIndex]!;
     const min = this.bounds.min;
     const max = this.bounds.max;
+    const dim = this.dim;
     const tau1 = 0.1;
     const tau2 = 0.1;
 
@@ -152,7 +184,6 @@ export class JDEIsland {
       const F = this.rng.next() < tau1 ? 0.1 + 0.9 * this.rng.next() : ind.F;
       const CR = this.rng.next() < tau2 ? this.rng.next() : ind.CR;
 
-      // Pick distinct r1, r2 != i
       let r1 = this.rng.int(n);
       while (r1 === i) r1 = this.rng.int(n);
       let r2 = this.rng.int(n);
@@ -163,16 +194,18 @@ export class JDEIsland {
       const x1 = this.pop[r1]!.x;
       const x2 = this.pop[r2]!.x;
 
-      const jRand = this.rng.int(FOURBAR_DIM);
+      const jRand = this.rng.int(dim);
       const trial = this.trialVec;
 
-      for (let d = 0; d < FOURBAR_DIM; d++) {
+      for (let d = 0; d < dim; d++) {
+        const lo = min[d]!;
+        const hi = max[d]!;
+        if (lo === hi) {
+          trial[d] = lo;
+          continue;
+        }
         if (d === jRand || this.rng.next() < CR) {
-          // current-to-best/1
           let val = xI[d]! + F * (xBest[d]! - xI[d]!) + F * (x1[d]! - x2[d]!);
-          // Bounce-back boundary handling
-          const lo = min[d]!;
-          const hi = max[d]!;
           if (val < lo) val = lo + (lo - val) * 0.5;
           if (val > hi) val = hi - (val - hi) * 0.5;
           if (val < lo) val = lo;
@@ -183,14 +216,18 @@ export class JDEIsland {
         }
       }
 
-      // Occasionally flip branch with small probability
-      const trialBranch: Branch = this.rng.next() < 0.03 ? (ind.branch === 1 ? -1 : 1) : ind.branch;
+      // Occasionally flip one branch with small probability
+      const trialBranches: Branch[] = [...ind.branches];
+      if (this.rng.next() < 0.03) {
+        const bIdx = this.branchCount === 1 ? 0 : this.rng.int(this.branchCount);
+        trialBranches[bIdx] = trialBranches[bIdx] === 1 ? -1 : 1;
+      }
 
-      evaluator.evaluate(trial, trialBranch, this.trialFit);
+      evaluator.evaluate(trial, trialBranches, this.trialFit);
 
       if (isBetterDeb(this.trialFit, ind.fitness)) {
         xI.set(trial);
-        ind.branch = trialBranch;
+        ind.branches = trialBranches;
         ind.F = F;
         ind.CR = CR;
         copyFitness(this.trialFit, ind.fitness);
@@ -207,7 +244,7 @@ export class JDEIsland {
   /**
    * Export top k individuals for island migration.
    */
-  exportBest(k = 3): Array<{ x: Float64Array; branch: Branch }> {
+  exportBest(k = 3): Array<{ x: Float64Array; branches: Branch[] }> {
     const indices = Array.from({ length: this.pop.length }, (_, idx) => idx);
     indices.sort((a, b) =>
       isBetterDeb(this.pop[a]!.fitness, this.pop[b]!.fitness)
@@ -218,7 +255,7 @@ export class JDEIsland {
     );
     return indices.slice(0, k).map((idx) => ({
       x: new Float64Array(this.pop[idx]!.x),
-      branch: this.pop[idx]!.branch,
+      branches: [...this.pop[idx]!.branches],
     }));
   }
 
@@ -226,12 +263,11 @@ export class JDEIsland {
    * Replace the worst individuals with incoming migrants from peer islands.
    */
   importMigrants(
-    migrants: ReadonlyArray<{ x: Float64Array; branch: Branch }>,
-    evaluator: FourBarEvaluator,
+    migrants: ReadonlyArray<{ x: Float64Array; branches: Branch[] }>,
+    evaluator: MechanismEvaluator,
   ): void {
     if (migrants.length === 0) return;
     const indices = Array.from({ length: this.pop.length }, (_, idx) => idx);
-    // Worst first
     indices.sort((a, b) =>
       isBetterDeb(this.pop[a]!.fitness, this.pop[b]!.fitness)
         ? 1
@@ -244,11 +280,11 @@ export class JDEIsland {
     for (let i = 0; i < count; i++) {
       const dst = this.pop[indices[i]!]!;
       const m = migrants[i]!;
-      for (let d = 0; d < FOURBAR_DIM; d++) {
+      for (let d = 0; d < this.dim; d++) {
         dst.x[d] = this.clamp(d, m.x[d]!);
       }
-      dst.branch = m.branch;
-      evaluator.evaluate(dst.x, dst.branch, dst.fitness);
+      dst.branches = [...m.branches];
+      evaluator.evaluate(dst.x, dst.branches, dst.fitness);
     }
     this.recomputeBestIndex();
   }

@@ -1,28 +1,40 @@
 import {
-  decodeFourBarAtlasBinary,
-  preprocessTarget,
+  decodeMechanismAtlasBinary,
   type Branch,
-  type FourBarAtlasData,
-  type FourBarParams,
+  type MechanismAtlasData,
+  type MechanismConfig,
+  type MechanismType,
   type TargetPath,
 } from '@linkage-studio/core';
 import { lookupAtlasSeeds } from './atlas.js';
-import { deriveSearchBounds, FOURBAR_DIM } from './constraints.js';
-import { copyFitness, createEmptyFitness, FourBarEvaluator } from './fitness.js';
+import { deriveSearchBoundsForMechanism, dimForMechanismType } from './constraints.js';
+import { copyFitness, createEmptyFitness, MechanismEvaluator } from './fitness.js';
 import { JDEIsland } from './jde.js';
-import { polishFourBarLM } from './lm.js';
-import { refineFourBarCurrent } from './pipeline.js';
+import { polishMechanismLM } from './lm.js';
+import { preprocessTargetForSynthesis, refineCurrentMechanism } from './pipeline.js';
 import { finalizeCandidate, rankAndDedupeRaw, type RawCandidate } from './rank.js';
 import type { SynthesisCandidate, SynthesisConstraints } from './types.js';
+
+export interface SerializedRawCandidate {
+  x: number[];
+  branches: Branch[];
+  feasible: boolean;
+  violation: number;
+  rmsMm: number;
+  minMuRad: number;
+  theta0Rad: number;
+}
 
 export type WorkerInMessage =
   | {
       type: 'load-atlas';
+      mechanismType: MechanismType;
       url: string;
     }
   | {
       type: 'start-island';
       runId: number;
+      mechanismType: MechanismType;
       islandIndex: number;
       target: TargetPath;
       constraints: SynthesisConstraints;
@@ -34,7 +46,7 @@ export type WorkerInMessage =
   | {
       type: 'migrants';
       runId: number;
-      migrants: Array<{ x: number[]; branch: Branch }>;
+      migrants: Array<{ x: number[]; branches: Branch[] }>;
     }
   | {
       type: 'cancel';
@@ -43,46 +55,57 @@ export type WorkerInMessage =
   | {
       type: 'polish-batch';
       runId: number;
+      mechanismType: MechanismType;
       target: TargetPath;
       constraints: SynthesisConstraints;
-      rawList: Array<{ x: number[]; branch: Branch }>;
+      rawList: Array<{ x: number[]; branches: Branch[] }>;
     }
   | {
       type: 'refine-current';
       runId: number;
-      params: FourBarParams;
+      mechanism: MechanismConfig;
       target: TargetPath;
       constraints: SynthesisConstraints;
     };
 
 export type WorkerOutMessage =
-  | { type: 'atlas-status'; loaded: boolean; count: number; error?: string }
+  | {
+      type: 'atlas-status';
+      mechanismType: MechanismType;
+      loaded: boolean;
+      count: number;
+      error?: string;
+    }
   | {
       type: 'island-progress';
       runId: number;
+      mechanismType: MechanismType;
       islandIndex: number;
       generation: number;
       evaluations: number;
       bestRmsMm: number | null;
       bestFeasible: boolean;
-      topRaw: Array<{ x: number[]; branch: Branch; feasible: boolean; violation: number; rmsMm: number; minMuRad: number }>;
+      topRaw: SerializedRawCandidate[];
     }
   | {
       type: 'migration-export';
       runId: number;
+      mechanismType: MechanismType;
       islandIndex: number;
-      migrants: Array<{ x: number[]; branch: Branch }>;
+      migrants: Array<{ x: number[]; branches: Branch[] }>;
     }
   | {
       type: 'island-done';
       runId: number;
+      mechanismType: MechanismType;
       islandIndex: number;
       evaluations: number;
-      topRaw: Array<{ x: number[]; branch: Branch; feasible: boolean; violation: number; rmsMm: number; minMuRad: number }>;
+      topRaw: SerializedRawCandidate[];
     }
   | {
       type: 'polish-done';
       runId: number;
+      mechanismType: MechanismType;
       candidates: SynthesisCandidate[];
       evaluations: number;
     }
@@ -99,34 +122,51 @@ export type WorkerOutMessage =
       message: string;
     };
 
-let cachedAtlas: FourBarAtlasData | null = null;
-let cachedAtlasUrl = '';
+const cachedAtlases = new Map<MechanismType, { url: string; data: MechanismAtlasData }>();
 let activeRunId = 0;
 let cancelledRunId = -1;
-let pendingMigrants: Array<{ x: Float64Array; branch: Branch }> = [];
+let pendingMigrants: Array<{ x: Float64Array; branches: Branch[] }> = [];
 
 function post(msg: WorkerOutMessage): void {
   self.postMessage(msg);
 }
 
-async function handleLoadAtlas(url: string): Promise<void> {
-  if (cachedAtlas && cachedAtlasUrl === url) {
-    post({ type: 'atlas-status', loaded: true, count: cachedAtlas.count });
+async function handleLoadAtlas(mechanismType: MechanismType, url: string): Promise<void> {
+  const existing = cachedAtlases.get(mechanismType);
+  if (existing && existing.url === url) {
+    post({
+      type: 'atlas-status',
+      mechanismType,
+      loaded: true,
+      count: existing.data.count,
+    });
     return;
   }
   try {
     const resp = await fetch(url);
     if (!resp.ok) {
-      post({ type: 'atlas-status', loaded: false, count: 0, error: `HTTP ${resp.status}` });
+      post({
+        type: 'atlas-status',
+        mechanismType,
+        loaded: false,
+        count: 0,
+        error: `HTTP ${resp.status}`,
+      });
       return;
     }
     const buf = await resp.arrayBuffer();
-    cachedAtlas = decodeFourBarAtlasBinary(buf);
-    cachedAtlasUrl = url;
-    post({ type: 'atlas-status', loaded: true, count: cachedAtlas.count });
+    const data = decodeMechanismAtlasBinary(buf);
+    cachedAtlases.set(mechanismType, { url, data });
+    post({
+      type: 'atlas-status',
+      mechanismType,
+      loaded: true,
+      count: data.count,
+    });
   } catch (err) {
     post({
       type: 'atlas-status',
+      mechanismType,
       loaded: false,
       count: 0,
       error: err instanceof Error ? err.message : 'Failed to load atlas',
@@ -138,19 +178,20 @@ function serializeTopRaw(
   island: JDEIsland,
   scaleRef: number,
   maxCount: number,
-): Array<{ x: number[]; branch: Branch; feasible: boolean; violation: number; rmsMm: number; minMuRad: number }> {
+): SerializedRawCandidate[] {
   const raw: RawCandidate[] = island.pop.map((ind) => {
     const f = createEmptyFitness();
     copyFitness(ind.fitness, f);
-    return { vector: ind.x, branch: ind.branch, fitness: f };
+    return { vector: ind.x, branches: [...ind.branches], fitness: f };
   });
   return rankAndDedupeRaw(raw, scaleRef, maxCount, 0.02).map((r) => ({
     x: Array.from(r.vector),
-    branch: r.branch,
+    branches: [...r.branches],
     feasible: r.fitness.feasible,
     violation: r.fitness.violation,
     rmsMm: r.fitness.rmsMm,
     minMuRad: r.fitness.minMuRad,
+    theta0Rad: r.fitness.theta0Rad,
   }));
 }
 
@@ -159,24 +200,34 @@ function runIslandAsync(msg: Extract<WorkerInMessage, { type: 'start-island' }>)
   pendingMigrants = [];
 
   const startTime = performance.now();
-  const resampled = preprocessTarget(msg.target);
-  const bounds = deriveSearchBounds(resampled, msg.constraints);
-  const evaluator = new FourBarEvaluator(resampled, msg.target.placement, msg.constraints, 256);
+  const mechType = msg.mechanismType;
+  const resampled = preprocessTargetForSynthesis(msg.target);
+  const bounds = deriveSearchBoundsForMechanism(mechType, resampled, msg.constraints);
+  const evaluator = new MechanismEvaluator(
+    mechType,
+    resampled,
+    msg.target.placement,
+    msg.constraints,
+    256,
+    msg.target,
+  );
 
+  const atlas = cachedAtlases.get(mechType)?.data ?? null;
   const atlasSeeds =
-    msg.useAtlas && cachedAtlas && resampled.closed
-      ? lookupAtlasSeeds(cachedAtlas, resampled, evaluator, 500, 200)
+    msg.useAtlas && atlas && resampled.closed && evaluator.hasPath
+      ? lookupAtlasSeeds(atlas, resampled, evaluator, 500, 200)
       : [];
 
-  // Stagger atlas seeds across islands so each island explores distinct basins
   const staggeredSeeds =
     msg.islandIndex === 0
       ? atlasSeeds
       : atlasSeeds.filter((_, idx) => idx % 2 === msg.islandIndex % 2);
 
+  const dim = dimForMechanismType(mechType);
   const island = new JDEIsland(
     {
-      popSize: 10 * FOURBAR_DIM,
+      mechanismType: mechType,
+      popSize: 10 * dim,
       seed: msg.seed,
       bounds,
       fullRotation: msg.constraints.fullRotation,
@@ -193,6 +244,7 @@ function runIslandAsync(msg: Extract<WorkerInMessage, { type: 'start-island' }>)
       post({
         type: 'island-done',
         runId: msg.runId,
+        mechanismType: mechType,
         islandIndex: msg.islandIndex,
         evaluations: evaluator.evaluations,
         topRaw: serializeTopRaw(island, resampled.diagonal, 10),
@@ -206,13 +258,13 @@ function runIslandAsync(msg: Extract<WorkerInMessage, { type: 'start-island' }>)
     }
 
     const chunkStart = performance.now();
-    // Run ~40ms slices so cancel/migration messages are processed promptly
     while (performance.now() - chunkStart < 40) {
       const elapsed = performance.now() - startTime;
       if (elapsed >= msg.searchBudgetMs || evaluator.evaluations >= maxEvals) {
         post({
           type: 'island-done',
           runId: msg.runId,
+          mechanismType: mechType,
           islandIndex: msg.islandIndex,
           evaluations: evaluator.evaluations,
           topRaw: serializeTopRaw(island, resampled.diagonal, 10),
@@ -225,11 +277,12 @@ function runIslandAsync(msg: Extract<WorkerInMessage, { type: 'start-island' }>)
       if (island.generation % 50 === 0) {
         const migrants = island.exportBest(3).map((m) => ({
           x: Array.from(m.x),
-          branch: m.branch,
+          branches: [...m.branches],
         }));
         post({
           type: 'migration-export',
           runId: msg.runId,
+          mechanismType: mechType,
           islandIndex: msg.islandIndex,
           migrants,
         });
@@ -244,6 +297,7 @@ function runIslandAsync(msg: Extract<WorkerInMessage, { type: 'start-island' }>)
         post({
           type: 'island-done',
           runId: msg.runId,
+          mechanismType: mechType,
           islandIndex: msg.islandIndex,
           evaluations: evaluator.evaluations,
           topRaw: serializeTopRaw(island, resampled.diagonal, 10),
@@ -259,6 +313,7 @@ function runIslandAsync(msg: Extract<WorkerInMessage, { type: 'start-island' }>)
       post({
         type: 'island-progress',
         runId: msg.runId,
+        mechanismType: mechType,
         islandIndex: msg.islandIndex,
         generation: island.generation,
         evaluations: evaluator.evaluations,
@@ -275,15 +330,23 @@ function runIslandAsync(msg: Extract<WorkerInMessage, { type: 'start-island' }>)
 }
 
 function handlePolishBatch(msg: Extract<WorkerInMessage, { type: 'polish-batch' }>): void {
-  const resampled = preprocessTarget(msg.target);
-  const bounds = deriveSearchBounds(resampled, msg.constraints);
-  const evaluator = new FourBarEvaluator(resampled, msg.target.placement, msg.constraints, 256);
+  const mechType = msg.mechanismType;
+  const resampled = preprocessTargetForSynthesis(msg.target);
+  const bounds = deriveSearchBoundsForMechanism(mechType, resampled, msg.constraints);
+  const evaluator = new MechanismEvaluator(
+    mechType,
+    resampled,
+    msg.target.placement,
+    msg.constraints,
+    256,
+    msg.target,
+  );
 
   const polished: RawCandidate[] = [];
   for (const item of msg.rawList) {
     const vec = Float64Array.from(item.x);
     polished.push(
-      polishFourBarLM(vec, item.branch, bounds, evaluator, {
+      polishMechanismLM(vec, item.branches, bounds, evaluator, {
         maxIterations: 28,
       }),
     );
@@ -297,6 +360,7 @@ function handlePolishBatch(msg: Extract<WorkerInMessage, { type: 'polish-batch' 
   post({
     type: 'polish-done',
     runId: msg.runId,
+    mechanismType: mechType,
     candidates,
     evaluations: evaluator.evaluations,
   });
@@ -306,13 +370,13 @@ self.onmessage = (event: MessageEvent<WorkerInMessage>) => {
   const msg = event.data;
   try {
     if (msg.type === 'load-atlas') {
-      void handleLoadAtlas(msg.url);
+      void handleLoadAtlas(msg.mechanismType, msg.url);
     } else if (msg.type === 'start-island') {
       runIslandAsync(msg);
     } else if (msg.type === 'migrants') {
       if (msg.runId === activeRunId) {
         for (const m of msg.migrants) {
-          pendingMigrants.push({ x: Float64Array.from(m.x), branch: m.branch });
+          pendingMigrants.push({ x: Float64Array.from(m.x), branches: [...m.branches] });
         }
       }
     } else if (msg.type === 'cancel') {
@@ -320,7 +384,7 @@ self.onmessage = (event: MessageEvent<WorkerInMessage>) => {
     } else if (msg.type === 'polish-batch') {
       handlePolishBatch(msg);
     } else if (msg.type === 'refine-current') {
-      const res = refineFourBarCurrent(msg.params, msg.target, msg.constraints);
+      const res = refineCurrentMechanism(msg.mechanism, msg.target, msg.constraints);
       post({
         type: 'refine-done',
         runId: msg.runId,

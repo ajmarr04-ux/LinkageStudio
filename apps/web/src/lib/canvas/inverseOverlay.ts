@@ -1,4 +1,12 @@
-import type { Bounds2D, ResampledTarget, TargetPath, Vec2 } from '@linkage-studio/core';
+import type {
+  Bounds2D,
+  GroundPivotId,
+  PivotConstraint,
+  ResampledTarget,
+  TargetPath,
+  Vec2,
+} from '@linkage-studio/core';
+import type { CanvasTargetTool } from '../state/inverse.svelte.js';
 import { worldToScreen, type Camera } from './camera.js';
 
 export interface InverseOverlayData {
@@ -8,19 +16,26 @@ export interface InverseOverlayData {
   showReferenceInForward: boolean;
   freehandDraft: Vec2[];
   boundingBox: Bounds2D | null;
+  pivotConstraints: Partial<Record<GroundPivotId, PivotConstraint>>;
   deviations: number[] | null;
   showDeviationOverlay: boolean;
   hoveredControlIdx: number | null;
   draggingControlIdx: number | null;
-  targetTool: 'select' | 'spline' | 'freehand' | 'box';
+  targetTool: CanvasTargetTool;
   theme: 'light' | 'dark';
 }
 
 export type BoxHandle = 'nw' | 'ne' | 'se' | 'sw';
 
+const PIVOT_COLORS: Record<GroundPivotId, { fill: string; stroke: string; text: string }> = {
+  O2: { fill: 'rgba(14, 165, 233, 0.12)', stroke: '#0284c7', text: '#0369a1' },
+  O4: { fill: 'rgba(249, 115, 22, 0.12)', stroke: '#ea580c', text: '#c2410c' },
+  O6: { fill: 'rgba(168, 85, 247, 0.12)', stroke: '#9333ea', text: '#7e22ce' },
+};
+
 /**
  * Draw target path, spline control points, freehand stroke draft, constraint bounding box,
- * and color+width-coded deviation plot onto the 2D canvas.
+ * ground-pivot regions/locks, timing pin callouts, precision point diamonds, and deviation plot.
  */
 export function renderInverseOverlay(
   ctx: CanvasRenderingContext2D,
@@ -72,6 +87,53 @@ export function renderInverseOverlay(
       ctx.strokeRect(cx - 4, cy - 4, 8, 8);
     }
     ctx.restore();
+  }
+
+  // 1b. Ground-pivot constraint regions & fixed locks (Inverse mode)
+  if (isInverse && data.pivotConstraints) {
+    for (const pid of ['O2', 'O4', 'O6'] as const) {
+      const pc = data.pivotConstraints[pid];
+      if (!pc) continue;
+      const pal = PIVOT_COLORS[pid];
+      ctx.save();
+      if (pc.kind === 'region') {
+        const [x1, y1] = worldToScreen(camera, pc.box.minX, pc.box.maxY, width, height);
+        const [x2, y2] = worldToScreen(camera, pc.box.maxX, pc.box.minY, width, height);
+        const rx = Math.min(x1, x2);
+        const ry = Math.min(y1, y2);
+        const rw = Math.abs(x2 - x1);
+        const rh = Math.abs(y2 - y1);
+        ctx.fillStyle = pal.fill;
+        ctx.fillRect(rx, ry, rw, rh);
+        ctx.strokeStyle = pal.stroke;
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(rx, ry, rw, rh);
+        ctx.setLineDash([]);
+        ctx.fillStyle = data.theme === 'dark' ? '#e2e8f0' : pal.text;
+        ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif';
+        ctx.fillText(`${pid} region`, rx + 4, ry + 12);
+      } else {
+        const [sx, sy] = worldToScreen(camera, pc.point[0], pc.point[1], width, height);
+        ctx.strokeStyle = pal.stroke;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(sx - 7, sy);
+        ctx.lineTo(sx + 7, sy);
+        ctx.moveTo(sx, sy - 7);
+        ctx.lineTo(sx, sy + 7);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(sx, sy, 5, 0, Math.PI * 2);
+        ctx.fillStyle = pal.fill;
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = data.theme === 'dark' ? '#e2e8f0' : pal.text;
+        ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif';
+        ctx.fillText(`${pid} (locked)`, sx + 8, sy - 6);
+      }
+      ctx.restore();
+    }
   }
 
   // 2. Target curve
@@ -160,6 +222,52 @@ export function renderInverseOverlay(
     ctx.restore();
   }
 
+  // 4b. Timing pin badges on target path
+  if (isInverse && data.target?.timing && data.target.timing.length > 0 && data.target.points.length > 0) {
+    ctx.save();
+    ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif';
+    for (const pin of data.target.timing) {
+      const pt = data.target.points[Math.min(pin.index, data.target.points.length - 1)];
+      if (!pt) continue;
+      const [sx, sy] = worldToScreen(camera, pt[0], pt[1], width, height);
+      ctx.beginPath();
+      ctx.arc(sx, sy, 5, 0, Math.PI * 2);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = data.theme === 'dark' ? '#fde68a' : '#b45309';
+      ctx.fillText(`${pin.theta.toFixed(0)}°`, sx + 7, sy - 5);
+    }
+    ctx.restore();
+  }
+
+  // 4c. Precision points (ordered diamonds P1..Pn)
+  if (isInverse && data.target?.precision && data.target.precision.length > 0) {
+    ctx.save();
+    ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif';
+    for (let i = 0; i < data.target.precision.length; i++) {
+      const pr = data.target.precision[i]!;
+      const [sx, sy] = worldToScreen(camera, pr.point[0], pr.point[1], width, height);
+      ctx.beginPath();
+      ctx.moveTo(sx, sy - 6);
+      ctx.lineTo(sx + 6, sy);
+      ctx.lineTo(sx, sy + 6);
+      ctx.lineTo(sx - 6, sy);
+      ctx.closePath();
+      ctx.fillStyle = '#ec4899';
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      const label = pr.theta !== undefined ? `P${i + 1} (${pr.theta}°)` : `P${i + 1}`;
+      ctx.fillStyle = data.theme === 'dark' ? '#f9a8d4' : '#be185d';
+      ctx.fillText(label, sx + 8, sy + 3);
+    }
+    ctx.restore();
+  }
+
   // 5. Active freehand draft stroke
   if (isInverse && data.freehandDraft.length >= 2) {
     ctx.save();
@@ -197,6 +305,26 @@ export function hitTestSplineControlPoint(
   const rSq = radiusPx * radiusPx;
   for (let i = 0; i < controlPoints.length; i++) {
     const [px, py] = worldToScreen(camera, controlPoints[i]![0], controlPoints[i]![1], width, height);
+    const dx = sx - px;
+    const dy = sy - py;
+    if (dx * dx + dy * dy <= rSq) return i;
+  }
+  return null;
+}
+
+export function hitTestPrecisionPoint(
+  sx: number,
+  sy: number,
+  precision: ReadonlyArray<{ point: Vec2 }> | undefined,
+  camera: Camera,
+  width: number,
+  height: number,
+  radiusPx = 11,
+): number | null {
+  if (!precision) return null;
+  const rSq = radiusPx * radiusPx;
+  for (let i = 0; i < precision.length; i++) {
+    const [px, py] = worldToScreen(camera, precision[i]!.point[0], precision[i]!.point[1], width, height);
     const dx = sx - px;
     const dy = sy - py;
     if (dx * dx + dy * dy <= rSq) return i;
