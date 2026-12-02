@@ -4,13 +4,20 @@ export type Unit = 'mm' | 'in';
 export type MechanismType =
   | 'fourbar'
   | 'watt1'
+  | 'watt1Ternary'
   | 'watt2'
+  | 'watt2Ternary'
+  | 'stephenson1'
+  | 'stephenson2A'
+  | 'stephenson2B'
   | 'stephenson3'
+  | 'stephenson3B'
   | 'sliderCrank'
   | 'invertedSliderCrank'
   | 'sixbarSlider'
-  | 'actuatorFourBar';
-export type MechanismJointId = 'O2' | 'O4' | 'O6' | 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'S' | 'P';
+  | 'actuatorFourBar'
+  | 'custom';
+export type MechanismJointId = 'O2' | 'O4' | 'O6' | 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'S' | 'P' | (string & {});
 export type InputKind = 'rotary' | 'actuator';
 export type SolveClass = 'closed-form' | 'iterative';
 
@@ -56,6 +63,32 @@ export interface Watt1Params {
   theta0: number;
 }
 
+/** Watt I 6-bar driven at the ground-adjacent ternary link (O4->B->E) */
+export interface Watt1TernaryParams {
+  O2: Vec2;
+  O4: Vec2;
+  /** Binary ground-adjacent link |O2A| in mm */
+  a: number;
+  /** Coupler length |AB| in mm */
+  b: number;
+  /** Driven ternary crank length |O4B| in mm */
+  c: number;
+  /** Ternary coupler pivot C in local frame A->B in mm */
+  C: Vec2;
+  /** Driven ternary pivot E in local frame O4->B in mm */
+  E: Vec2;
+  /** Loop 2 link length |CF| in mm */
+  e: number;
+  /** Loop 2 link length |EF| in mm */
+  f: number;
+  /** Trace point P in second coupler local frame C->F in mm */
+  P: Vec2;
+  /** Assembly mode branches [dyad1 (A), dyad2 (F)] */
+  branches: [Branch, Branch];
+  /** Crank phase offset theta0 in radians */
+  theta0: number;
+}
+
 export interface Watt2Params {
   O2: Vec2;
   O4: Vec2;
@@ -80,6 +113,109 @@ export interface Watt2Params {
   theta0: number;
 }
 
+/** Watt II 6-bar driven at the central ground-adjacent ternary link (O4->B->E) */
+export interface Watt2TernaryParams {
+  O2: Vec2;
+  O4: Vec2;
+  O6: Vec2;
+  /** Loop 1 binary rocker |O2A| in mm */
+  a: number;
+  /** Loop 1 coupler |AB| in mm */
+  b: number;
+  /** Driven ternary crank |O4B| in mm */
+  c: number;
+  /** Driven ternary pivot E in local frame O4->B in mm */
+  E: Vec2;
+  /** Loop 2 coupler |EF| in mm */
+  e: number;
+  /** Loop 2 binary rocker |O6F| in mm */
+  f: number;
+  /** Trace point P in second coupler local frame E->F in mm */
+  P: Vec2;
+  /** Assembly mode branches [dyad1 (A), dyad2 (F)] */
+  branches: [Branch, Branch];
+  /** Crank phase offset theta0 in radians */
+  theta0: number;
+}
+
+/** Stephenson I 6-bar (binary ground in 4-bar loop, ternary input at O2) */
+export interface Stephenson1Params {
+  O2: Vec2;
+  O4: Vec2;
+  /** Driven ternary crank |O2A| in mm */
+  a: number;
+  /** Coupler |AB| in mm */
+  b: number;
+  /** Output ternary rocker |O4B| in mm */
+  c: number;
+  /** Driven ternary pivot C in local frame O2->A in mm */
+  C: Vec2;
+  /** Output ternary pivot E in local frame O4->B in mm */
+  E: Vec2;
+  /** Two-link path |CF| in mm */
+  e: number;
+  /** Two-link path |EF| in mm */
+  f: number;
+  /** Trace point P in coupler2 local frame C->F in mm */
+  P: Vec2;
+  /** Assembly mode branches [dyad1 (B), dyad2 (F)] */
+  branches: [Branch, Branch];
+  /** Crank phase offset theta0 in radians */
+  theta0: number;
+}
+
+/** Stephenson II 6-bar driven at ternary link (O2->A->C), floating ternary (B,D,E) solved by Newton triad */
+export interface Stephenson2AParams {
+  O2: Vec2;
+  O4: Vec2;
+  /** Driven ternary crank |O2A| in mm */
+  a: number;
+  /** Driven ternary pivot C in local frame O2->A in mm */
+  C: Vec2;
+  /** Binary link |AB| in mm */
+  b: number;
+  /** Binary link |CD| in mm */
+  c: number;
+  /** Floating ternary base length |BD| in mm */
+  d2: number;
+  /** Floating ternary pivot E in local frame B->D in mm */
+  E: Vec2;
+  /** Binary rocker |O4E| in mm */
+  f: number;
+  /** Trace point P in floating ternary local frame B->D in mm */
+  P: Vec2;
+  /** Crank phase offset theta0 in radians */
+  theta0: number;
+  /** Optional initial assembly seed for Newton branch selection */
+  assemblySeed?: Record<string, Vec2>;
+}
+
+/** Stephenson II 6-bar driven at binary link (O4->A), coupled ternaries solved by Newton triad */
+export interface Stephenson2BParams {
+  O2: Vec2;
+  O4: Vec2;
+  /** Driven binary crank |O4A| in mm */
+  a: number;
+  /** Grounded ternary (O2,B,C) base length |O2B| in mm */
+  b: number;
+  /** Grounded ternary pivot C in local frame O2->B in mm */
+  C: Vec2;
+  /** Floating ternary (A,D,E) base length |AD| in mm */
+  d2: number;
+  /** Floating ternary pivot E in local frame A->D in mm */
+  E: Vec2;
+  /** Connecting binary link |BD| in mm */
+  c: number;
+  /** Connecting binary link |CE| in mm */
+  e: number;
+  /** Trace point P in floating ternary local frame A->D in mm */
+  P: Vec2;
+  /** Crank phase offset theta0 in radians */
+  theta0: number;
+  /** Optional initial assembly seed for Newton branch selection */
+  assemblySeed?: Record<string, Vec2>;
+}
+
 export interface Stephenson3Params {
   O2: Vec2;
   O4: Vec2;
@@ -102,6 +238,31 @@ export interface Stephenson3Params {
   branches: [Branch, Branch];
   /** Crank phase offset theta0 in radians */
   theta0: number;
+}
+
+/** Stephenson III 6-bar driven at the 2-link path binary (O6->D), floating ternary (A,B,C) solved by Newton triad */
+export interface Stephenson3BParams {
+  O2: Vec2;
+  O4: Vec2;
+  O6: Vec2;
+  /** Binary rocker |O2A| in mm */
+  a: number;
+  /** Floating ternary base length |AB| in mm */
+  b: number;
+  /** Binary rocker |O4B| in mm */
+  c: number;
+  /** Floating ternary pivot C in local frame A->B in mm */
+  C: Vec2;
+  /** Path binary coupler |CD| in mm */
+  d2: number;
+  /** Driven path binary crank |O6D| in mm */
+  f: number;
+  /** Trace point P in path coupler local frame C->D in mm */
+  P: Vec2;
+  /** Crank phase offset theta0 in radians */
+  theta0: number;
+  /** Optional initial assembly seed for Newton branch selection */
+  assemblySeed?: Record<string, Vec2>;
 }
 
 export interface SliderCrankParams {
@@ -183,15 +344,29 @@ export interface ActuatorFourBarParams {
   branches: [Branch, Branch];
 }
 
+export interface CustomMechanismParams {
+  name: string;
+  graph: MechanismGraph;
+  /** Initial valid pose for Newton branch seeding (and builder display) */
+  assemblySeed?: Record<string, Vec2>;
+}
+
 export type MechanismConfig =
   | { type: 'fourbar'; params: FourBarParams }
   | { type: 'watt1'; params: Watt1Params }
+  | { type: 'watt1Ternary'; params: Watt1TernaryParams }
   | { type: 'watt2'; params: Watt2Params }
+  | { type: 'watt2Ternary'; params: Watt2TernaryParams }
+  | { type: 'stephenson1'; params: Stephenson1Params }
+  | { type: 'stephenson2A'; params: Stephenson2AParams }
+  | { type: 'stephenson2B'; params: Stephenson2BParams }
   | { type: 'stephenson3'; params: Stephenson3Params }
+  | { type: 'stephenson3B'; params: Stephenson3BParams }
   | { type: 'sliderCrank'; params: SliderCrankParams }
   | { type: 'invertedSliderCrank'; params: InvertedSliderCrankParams }
   | { type: 'sixbarSlider'; params: SixBarSliderParams }
-  | { type: 'actuatorFourBar'; params: ActuatorFourBarParams };
+  | { type: 'actuatorFourBar'; params: ActuatorFourBarParams }
+  | { type: 'custom'; params: CustomMechanismParams };
 
 export type LinkGroup =
   | 'ground'
@@ -356,7 +531,63 @@ export type SolveStep =
       u: number;
       v: number;
       out: string;
-    };
+    }
+  | NewtonGroupStep;
+
+export interface NewtonSubstitutedRigid {
+  id: string;
+  refJ1: string;
+  refJ2: string;
+  refLength: number;
+  u: number;
+  v: number;
+}
+
+export interface NewtonDistanceConstraint {
+  j1: string;
+  j2: string;
+  length: number;
+}
+
+export interface NewtonSliderConstraint {
+  joint: string;
+  origin: Vec2;
+  dir: Vec2;
+}
+
+export interface NewtonGroupStep {
+  kind: 'newton';
+  /** Independent unresolved joints in this coupled Assur group */
+  unknownJoints: string[];
+  /** Rigidly attached joints linearly substituted from (refJ1, refJ2) to preserve link chirality */
+  substitutedRigidPoints: NewtonSubstitutedRigid[];
+  /** Loop-closure link-length equations touching this group */
+  distanceConstraints: NewtonDistanceConstraint[];
+  /** Optional prismatic guide-line constraints for slider joints in this group */
+  sliderConstraints?: NewtonSliderConstraint[];
+  /** Optional initial assembly coordinates for seeding sample 0 */
+  initialGuess?: Record<string, Vec2>;
+}
+
+export interface AssemblyModeInfo {
+  id: number;
+  joints: Record<string, Vec2>;
+  maxResidualMm: number;
+  detJ: number;
+  detJSign: 1 | -1 | 0;
+}
+
+export interface MechanismCatalogueEntry {
+  type: MechanismType;
+  name: string;
+  shortName: string;
+  category: '4-bar' | 'watt' | 'stephenson' | 'slider' | 'actuator' | 'custom';
+  solveClass: SolveClass;
+  inputKind: InputKind;
+  description: string;
+  namingNote?: string;
+  defaultPresetId?: string;
+}
 
 export interface SolvePlan {
   mechanismType: MechanismType;
@@ -367,7 +598,7 @@ export interface SolvePlan {
   traceJoint: string;
   /** Actuator bounds when inputKind === 'actuator' */
   actuatorBounds?: [number, number];
-  /** Unresolved joints if solveClass === 'iterative' (reserved for v2.4 Newton triads) */
+  /** Unresolved joints if compilation could not form a valid Newton group */
   unresolvedJoints?: string[];
 }
 
@@ -392,7 +623,7 @@ export interface MechanismTopology {
     j1: MechanismJointId;
     j2: MechanismJointId;
     j3: MechanismJointId;
-    group: 'coupler1' | 'rocker1' | 'coupler2';
+    group: 'crank' | 'coupler1' | 'rocker1' | 'coupler2';
   }>;
   dyadLabels: string[];
 }
@@ -429,6 +660,10 @@ export interface MechanismPose {
   pressureAngles?: number[];
   /** Slide position s along guide axis per prismatic slider step in mm (if any) */
   sliderPositions?: number[];
+  /** Max loop-closure residual in mm for Newton triad steps */
+  maxResidualMm?: number;
+  /** Converged Jacobian determinant for Newton triad steps (for singularity tracking) */
+  detJ?: number;
   branches: Branch[];
 }
 
@@ -487,6 +722,10 @@ export interface MechanismSweepResult {
   /** Per-dyad branch used at each sample */
   branches: Int8Array[];
   isClosedCircuit: boolean;
+  /** Maximum loop-closure residual (mm) across all assembled Newton triad samples */
+  maxResidualMm?: number;
+  /** Input coordinates (rad or mm) where Newton Jacobian det(J) changed sign or approached 0 */
+  singularityAngles?: number[];
 }
 
 export type GrashofClass =
@@ -632,6 +871,10 @@ export interface MechanismDiagnostics {
     assembledFraction: number;
   };
   footprint: Bounds2D | null;
+  /** Max loop-closure residual (mm) across assembled samples for iterative mechanisms */
+  maxLoopResidualMm?: number;
+  /** Input coordinates where Newton Jacobian determinant changed sign */
+  singularityAngles?: number[];
 }
 
 export interface FourBarPreset {
@@ -731,6 +974,55 @@ export type SessionMechanism =
       type: 'actuatorFourBar';
       params: Omit<ActuatorFourBarParams, 'branches'>;
       branches: [Branch, Branch];
+      theta0: number;
+      graph?: MechanismGraph;
+    }
+  | {
+      type: 'watt1Ternary';
+      params: Omit<Watt1TernaryParams, 'branches' | 'theta0'>;
+      branches: [Branch, Branch];
+      theta0: number;
+      graph?: MechanismGraph;
+    }
+  | {
+      type: 'watt2Ternary';
+      params: Omit<Watt2TernaryParams, 'branches' | 'theta0'>;
+      branches: [Branch, Branch];
+      theta0: number;
+      graph?: MechanismGraph;
+    }
+  | {
+      type: 'stephenson1';
+      params: Omit<Stephenson1Params, 'branches' | 'theta0'>;
+      branches: [Branch, Branch];
+      theta0: number;
+      graph?: MechanismGraph;
+    }
+  | {
+      type: 'stephenson2A';
+      params: Omit<Stephenson2AParams, 'theta0'>;
+      branches: [];
+      theta0: number;
+      graph?: MechanismGraph;
+    }
+  | {
+      type: 'stephenson2B';
+      params: Omit<Stephenson2BParams, 'theta0'>;
+      branches: [];
+      theta0: number;
+      graph?: MechanismGraph;
+    }
+  | {
+      type: 'stephenson3B';
+      params: Omit<Stephenson3BParams, 'theta0'>;
+      branches: [];
+      theta0: number;
+      graph?: MechanismGraph;
+    }
+  | {
+      type: 'custom';
+      params: CustomMechanismParams;
+      branches: Branch[];
       theta0: number;
       graph?: MechanismGraph;
     };

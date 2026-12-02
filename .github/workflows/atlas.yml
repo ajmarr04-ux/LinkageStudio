@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       type:
-        description: 'Mechanism type (all | fourbar | watt2 | stephenson3)'
+        description: 'Mechanism type (all | fourbar | watt1 | watt1Ternary | watt2 | watt2Ternary | stephenson1 | stephenson2A | stephenson2B | stephenson3 | stephenson3B)'
         required: false
         default: 'all'
       seed:

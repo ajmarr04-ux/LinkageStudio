@@ -17,6 +17,7 @@ import {
   solveRRPDyad,
   solveRigidPoint,
 } from './solver.js';
+import { solveNewtonGroup } from './newton.js';
 import { compileSolvePlan, mechanismToGraph } from './compiler.js';
 
 /**
@@ -167,7 +168,16 @@ export function createStephenson3Plan(params: Stephenson3Params): SolvePlan {
  * Compile a SolvePlan for any supported MechanismConfig via the graph plan compiler.
  */
 export function createSolvePlan(mechanism: MechanismConfig): SolvePlan {
-  return compileSolvePlan(mechanismToGraph(mechanism), mechanism.type);
+  let seed: Record<string, Vec2> | undefined;
+  if (
+    mechanism.type === 'stephenson2A' ||
+    mechanism.type === 'stephenson2B' ||
+    mechanism.type === 'stephenson3B' ||
+    mechanism.type === 'custom'
+  ) {
+    seed = mechanism.params.assemblySeed;
+  }
+  return compileSolvePlan(mechanismToGraph(mechanism), mechanism.type, seed);
 }
 
 const TOPOLOGIES: Record<MechanismType, MechanismTopology> = {
@@ -315,10 +325,212 @@ const TOPOLOGIES: Record<MechanismType, MechanismTopology> = {
     triangles: [{ j1: 'A', j2: 'B', j3: 'P', group: 'coupler1' }],
     dyadLabels: ['Actuator (A)', 'Loop 2 (B)'],
   },
+  watt1Ternary: {
+    type: 'watt1Ternary',
+    inputKind: 'rotary',
+    groundJoints: ['O2', 'O4'],
+    movingJoints: ['A', 'B', 'C', 'E', 'F', 'P'],
+    allJoints: ['O2', 'O4', 'A', 'B', 'C', 'E', 'F', 'P'],
+    links: [
+      { id: 'ground1', label: 'Ground d (O₂O₄)', j1: 'O2', j2: 'O4', group: 'ground' },
+      { id: 'crank', label: 'Driven Ternary c (O₄B)', j1: 'O4', j2: 'B', group: 'crank' },
+      { id: 'rocker1', label: 'Binary Rocker a (O₂A)', j1: 'O2', j2: 'A', group: 'rocker1' },
+      { id: 'coupler1', label: 'Coupler b (AB)', j1: 'A', j2: 'B', group: 'coupler1' },
+      { id: 'coupler2', label: 'Coupler e (CF)', j1: 'C', j2: 'F', group: 'coupler2' },
+      { id: 'rocker2', label: 'Link f (EF)', j1: 'E', j2: 'F', group: 'rocker2' },
+    ],
+    triangles: [
+      { j1: 'O4', j2: 'B', j3: 'E', group: 'crank' },
+      { j1: 'A', j2: 'B', j3: 'C', group: 'coupler1' },
+      { j1: 'C', j2: 'F', j3: 'P', group: 'coupler2' },
+    ],
+    dyadLabels: ['Loop 1 (A)', 'Loop 2 (F)'],
+  },
+  watt2Ternary: {
+    type: 'watt2Ternary',
+    inputKind: 'rotary',
+    groundJoints: ['O2', 'O4', 'O6'],
+    movingJoints: ['A', 'B', 'E', 'F', 'P'],
+    allJoints: ['O2', 'O4', 'O6', 'A', 'B', 'E', 'F', 'P'],
+    links: [
+      { id: 'ground1', label: 'Ground O₂O₄', j1: 'O2', j2: 'O4', group: 'ground' },
+      { id: 'ground2', label: 'Ground O₄O₆', j1: 'O4', j2: 'O6', group: 'ground' },
+      { id: 'crank', label: 'Driven Ternary c (O₄B)', j1: 'O4', j2: 'B', group: 'crank' },
+      { id: 'rocker1', label: 'Rocker a (O₂A)', j1: 'O2', j2: 'A', group: 'rocker1' },
+      { id: 'coupler1', label: 'Coupler b (AB)', j1: 'A', j2: 'B', group: 'coupler1' },
+      { id: 'coupler2', label: 'Coupler e (EF)', j1: 'E', j2: 'F', group: 'coupler2' },
+      { id: 'rocker2', label: 'Rocker f (O₆F)', j1: 'O6', j2: 'F', group: 'rocker2' },
+    ],
+    triangles: [
+      { j1: 'O4', j2: 'B', j3: 'E', group: 'crank' },
+      { j1: 'E', j2: 'F', j3: 'P', group: 'coupler2' },
+    ],
+    dyadLabels: ['Loop 1 (A)', 'Loop 2 (F)'],
+  },
+  stephenson1: {
+    type: 'stephenson1',
+    inputKind: 'rotary',
+    groundJoints: ['O2', 'O4'],
+    movingJoints: ['A', 'B', 'C', 'E', 'F', 'P'],
+    allJoints: ['O2', 'O4', 'A', 'B', 'C', 'E', 'F', 'P'],
+    links: [
+      { id: 'ground1', label: 'Ground d (O₂O₄)', j1: 'O2', j2: 'O4', group: 'ground' },
+      { id: 'crank', label: 'Driven Ternary a (O₂A)', j1: 'O2', j2: 'A', group: 'crank' },
+      { id: 'coupler1', label: 'Coupler b (AB)', j1: 'A', j2: 'B', group: 'coupler1' },
+      { id: 'rocker1', label: 'Ternary Rocker c (O₄B)', j1: 'O4', j2: 'B', group: 'rocker1' },
+      { id: 'coupler2', label: 'Path Link e (CF)', j1: 'C', j2: 'F', group: 'coupler2' },
+      { id: 'rocker2', label: 'Path Link f (EF)', j1: 'E', j2: 'F', group: 'rocker2' },
+    ],
+    triangles: [
+      { j1: 'O2', j2: 'A', j3: 'C', group: 'crank' },
+      { j1: 'O4', j2: 'B', j3: 'E', group: 'rocker1' },
+      { j1: 'C', j2: 'F', j3: 'P', group: 'coupler2' },
+    ],
+    dyadLabels: ['Loop 1 (B)', 'Loop 2 (F)'],
+  },
+  stephenson2A: {
+    type: 'stephenson2A',
+    inputKind: 'rotary',
+    groundJoints: ['O2', 'O4'],
+    movingJoints: ['A', 'C', 'B', 'D', 'E', 'P'],
+    allJoints: ['O2', 'O4', 'A', 'C', 'B', 'D', 'E', 'P'],
+    links: [
+      { id: 'ground1', label: 'Ground d (O₂O₄)', j1: 'O2', j2: 'O4', group: 'ground' },
+      { id: 'crank', label: 'Driven Ternary a (O₂A)', j1: 'O2', j2: 'A', group: 'crank' },
+      { id: 'coupler1', label: 'Binary Link b (AB)', j1: 'A', j2: 'B', group: 'coupler1' },
+      { id: 'rocker1', label: 'Binary Link c (CD)', j1: 'C', j2: 'D', group: 'rocker1' },
+      { id: 'coupler2', label: 'Floating Ternary d₂ (BD)', j1: 'B', j2: 'D', group: 'coupler2' },
+      { id: 'rocker2', label: 'Rocker f (O₄E)', j1: 'O4', j2: 'E', group: 'rocker2' },
+    ],
+    triangles: [
+      { j1: 'O2', j2: 'A', j3: 'C', group: 'crank' },
+      { j1: 'B', j2: 'D', j3: 'E', group: 'coupler2' },
+      { j1: 'B', j2: 'D', j3: 'P', group: 'coupler2' },
+    ],
+    dyadLabels: ['Newton Triad (B,D,E)'],
+  },
+  stephenson2B: {
+    type: 'stephenson2B',
+    inputKind: 'rotary',
+    groundJoints: ['O2', 'O4'],
+    movingJoints: ['A', 'B', 'C', 'D', 'E', 'P'],
+    allJoints: ['O2', 'O4', 'A', 'B', 'C', 'D', 'E', 'P'],
+    links: [
+      { id: 'ground1', label: 'Ground d (O₂O₄)', j1: 'O2', j2: 'O4', group: 'ground' },
+      { id: 'crank', label: 'Driven Crank a (O₄A)', j1: 'O4', j2: 'A', group: 'crank' },
+      { id: 'rocker1', label: 'Grounded Ternary b (O₂B)', j1: 'O2', j2: 'B', group: 'rocker1' },
+      { id: 'coupler1', label: 'Floating Ternary d₂ (AD)', j1: 'A', j2: 'D', group: 'coupler1' },
+      { id: 'coupler2', label: 'Binary Link c (BD)', j1: 'B', j2: 'D', group: 'coupler2' },
+      { id: 'rocker2', label: 'Binary Link e (CE)', j1: 'C', j2: 'E', group: 'rocker2' },
+    ],
+    triangles: [
+      { j1: 'O2', j2: 'B', j3: 'C', group: 'rocker1' },
+      { j1: 'A', j2: 'D', j3: 'E', group: 'coupler1' },
+      { j1: 'A', j2: 'D', j3: 'P', group: 'coupler1' },
+    ],
+    dyadLabels: ['Newton Triad (B,D)'],
+  },
+  stephenson3B: {
+    type: 'stephenson3B',
+    inputKind: 'rotary',
+    groundJoints: ['O2', 'O4', 'O6'],
+    movingJoints: ['D', 'A', 'B', 'C', 'P'],
+    allJoints: ['O2', 'O4', 'O6', 'D', 'A', 'B', 'C', 'P'],
+    links: [
+      { id: 'ground1', label: 'Ground O₂O₄', j1: 'O2', j2: 'O4', group: 'ground' },
+      { id: 'ground2', label: 'Ground O₄O₆', j1: 'O4', j2: 'O6', group: 'ground' },
+      { id: 'crank', label: 'Driven Path Crank f (O₆D)', j1: 'O6', j2: 'D', group: 'crank' },
+      { id: 'rocker1', label: 'Rocker a (O₂A)', j1: 'O2', j2: 'A', group: 'rocker1' },
+      { id: 'coupler1', label: 'Floating Ternary b (AB)', j1: 'A', j2: 'B', group: 'coupler1' },
+      { id: 'rocker2', label: 'Rocker c (O₄B)', j1: 'O4', j2: 'B', group: 'rocker2' },
+      { id: 'coupler2', label: 'Path Coupler d₂ (CD)', j1: 'C', j2: 'D', group: 'coupler2' },
+    ],
+    triangles: [
+      { j1: 'A', j2: 'B', j3: 'C', group: 'coupler1' },
+      { j1: 'C', j2: 'D', j3: 'P', group: 'coupler2' },
+    ],
+    dyadLabels: ['Newton Triad (A,B,C)'],
+  },
+  custom: {
+    type: 'custom',
+    inputKind: 'rotary',
+    groundJoints: ['O2', 'O4'],
+    movingJoints: ['A', 'B', 'P'],
+    allJoints: ['O2', 'O4', 'A', 'B', 'P'],
+    links: [],
+    triangles: [],
+    dyadLabels: ['Custom Graph'],
+  },
 };
 
 export function getMechanismTopology(type: MechanismType): MechanismTopology {
   return TOPOLOGIES[type];
+}
+
+/**
+ * Derive a MechanismTopology for any MechanismConfig (supports dynamic custom graphs).
+ */
+export function getTopologyForMechanism(mechanism: MechanismConfig): MechanismTopology {
+  if (mechanism.type !== 'custom') {
+    return TOPOLOGIES[mechanism.type];
+  }
+  const graph = mechanism.params.graph;
+  const groundJoints = graph.joints.filter((j) => j.ground).map((j) => j.id);
+  const movingJoints = graph.joints.filter((j) => !j.ground).map((j) => j.id);
+  const allJoints = graph.joints.map((j) => j.id);
+  const sliderJoints = graph.joints.filter((j) => j.kind === 'P').map((j) => j.id);
+
+  const links: MechanismTopology['links'] = [];
+  const triangles: MechanismTopology['triangles'] = [];
+
+  for (const link of graph.links) {
+    if (link.lengths && link.lengths.length > 0) {
+      for (let i = 0; i < link.lengths.length; i++) {
+        const [j1, j2] = link.lengths[i]!;
+        links.push({
+          id: i === 0 ? link.id : `${link.id}_${i}`,
+          label: link.label,
+          j1,
+          j2,
+          group: link.group,
+        });
+      }
+    } else if (link.group === 'ground' && link.jointIds.length >= 2) {
+      for (let i = 0; i < link.jointIds.length - 1; i++) {
+        links.push({
+          id: `${link.id}_${i}`,
+          label: link.label,
+          j1: link.jointIds[i]!,
+          j2: link.jointIds[i + 1]!,
+          group: 'ground',
+        });
+      }
+    }
+    if (link.rigidPoints) {
+      for (const rp of link.rigidPoints) {
+        const triGroup =
+          link.group === 'crank' ||
+          link.group === 'coupler1' ||
+          link.group === 'rocker1' ||
+          link.group === 'coupler2'
+            ? link.group
+            : 'coupler1';
+        triangles.push({ j1: rp.refJ1, j2: rp.refJ2, j3: rp.id, group: triGroup });
+      }
+    }
+  }
+
+  return {
+    type: 'custom',
+    inputKind: graph.input.kind,
+    groundJoints,
+    movingJoints,
+    allJoints,
+    ...(sliderJoints.length > 0 ? { sliderJoints } : {}),
+    links,
+    triangles,
+    dyadLabels: ['Custom Graph'],
+  };
 }
 
 export interface PlanPoseResult {
@@ -330,16 +542,19 @@ export interface PlanPoseResult {
   dyadAltitudes: number[];
   pressureAngles: number[];
   sliderPositions: number[];
+  maxResidualMm?: number;
+  detJ?: number;
 }
 
 /**
- * Execute any dyad-decomposable SolvePlan at input coordinate `inputVal`
+ * Execute any compiled SolvePlan (dyad-decomposable or Newton-iterative) at input coordinate `inputVal`
  * (crank angle in radians for rotary inputs, or actuator length in mm for actuator inputs).
  */
 export function executeSolvePlan(
   plan: SolvePlan,
   inputVal: number,
   branchOverrides?: Branch[],
+  warmStartJoints?: Record<string, Vec2>,
 ): PlanPoseResult {
   const joints: Record<string, Vec2> = {};
   for (const [id, pt] of Object.entries(plan.groundJoints)) {
@@ -349,6 +564,8 @@ export function executeSolvePlan(
   const dyadAltitudes: number[] = [];
   const pressureAngles: number[] = [];
   const sliderPositions: number[] = [];
+  let maxResidualMm: number | undefined;
+  let detJ: number | undefined;
   let dyadIdx = 0;
 
   const fail = (idx: number): PlanPoseResult => ({
@@ -359,6 +576,8 @@ export function executeSolvePlan(
     dyadAltitudes,
     pressureAngles,
     sliderPositions,
+    ...(maxResidualMm !== undefined ? { maxResidualMm } : {}),
+    ...(detJ !== undefined ? { detJ } : {}),
   });
 
   for (const step of plan.steps) {
@@ -447,6 +666,14 @@ export function executeSolvePlan(
       pressureAngles.push(res.pressureAngle);
       sliderPositions.push(res.s);
       dyadIdx++;
+    } else if (step.kind === 'newton') {
+      const res = solveNewtonGroup(step, joints, warmStartJoints);
+      if (!res.assembled) return fail(dyadIdx);
+      Object.assign(joints, res.joints);
+      maxResidualMm =
+        maxResidualMm === undefined ? res.maxResidualMm : Math.max(maxResidualMm, res.maxResidualMm);
+      detJ = res.detJ;
+      dyadIdx++;
     } else {
       const j1 = joints[step.j1];
       const j2 = joints[step.j2];
@@ -463,5 +690,7 @@ export function executeSolvePlan(
     dyadAltitudes,
     pressureAngles,
     sliderPositions,
+    ...(maxResidualMm !== undefined ? { maxResidualMm } : {}),
+    ...(detJ !== undefined ? { detJ } : {}),
   };
 }

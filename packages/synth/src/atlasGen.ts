@@ -12,8 +12,10 @@ import {
   packTwoBranches,
   resampleFloat64CurveArcLength,
   SIGNATURE_DIM,
+  SIXBAR_ATLAS_PARAM_COUNT,
   STEPHENSON3_ATLAS_PARAM_COUNT,
   sweepFourBarFast,
+  sweepMechanism,
   sweepStephenson3Fast,
   sweepWatt2Fast,
   WATT2_ATLAS_PARAM_COUNT,
@@ -21,6 +23,7 @@ import {
   type FastFourBarSweepOut,
   type FourBarAtlasData,
   type MechanismAtlasData,
+  type MechanismConfig,
   type MechanismType,
 } from '@linkage-studio/core';
 import { SeededRNG } from './prng.js';
@@ -373,13 +376,281 @@ export function generateStephenson3AtlasChunk(options: GenerateAtlasOptions): Ge
   return generateSixBarAtlasChunk('stephenson3', options);
 }
 
+/**
+ * General normalized 6-bar atlas generator for v2.4 catalogue types
+ * (watt1, watt1Ternary, watt2Ternary, stephenson1, stephenson2A, stephenson2B, stephenson3B).
+ * Ground O2=(0,0), O4=(1,0). For iterative triad types, samples valid initial poses at theta=0
+ * to derive exact link lengths for high 360-degree full-rotation yield.
+ */
+export function generateCatalogueSixBarAtlasChunk(
+  mechanismType: MechanismType,
+  options: GenerateAtlasOptions,
+): GeneratedAtlasChunk {
+  const targetCount = options.targetCount;
+  const dedupeL2Sq = (options.dedupeL2 ?? 8) ** 2;
+  const rng = new SeededRNG(options.seed);
+
+  const n = 128;
+  const sweepSamples = 96;
+  const plan = getFFTPlan(n);
+  const scratch = createErrorScratch(n, sweepSamples);
+  const paramCount = SIXBAR_ATLAS_PARAM_COUNT;
+
+  const signatures = new Uint8Array(targetCount * SIGNATURE_DIM);
+  const params = new Float32Array(targetCount * paramCount);
+  const branches = new Int8Array(targetCount);
+  const sigBuf = new Uint8Array(SIGNATURE_DIM);
+  const buckets = new Map<number, number[]>();
+
+  let count = 0;
+  let attempts = 0;
+  const maxAttempts = targetCount * 60;
+
+  while (count < targetCount && attempts < maxAttempts) {
+    attempts++;
+    const b1: Branch = rng.next() < 0.5 ? 1 : -1;
+    const b2: Branch = rng.next() < 0.5 ? 1 : -1;
+
+    let mech: MechanismConfig;
+    let pRow: number[];
+
+    if (mechanismType === 'watt1' || mechanismType === 'stephenson1') {
+      const a = 0.14 + rng.next() * 0.28;
+      const c = 0.55 + rng.next() * 0.85;
+      const b = Math.max(0.55, Math.abs(1 - c) + a + 0.1 + rng.next() * 0.8);
+      if (!isFourBarCrankGrashofFast(1, a, b, c)) continue;
+      const cu = (rng.next() - 0.2) * 0.9;
+      const cv = (rng.next() - 0.5) * 0.9;
+      const eu = (rng.next() - 0.2) * 0.9;
+      const ev = (rng.next() - 0.5) * 0.9;
+      const e = 0.65 + rng.next() * 1.1;
+      const f = 0.65 + rng.next() * 1.1;
+      const pu = (rng.next() - 0.2) * 1.2;
+      const pv = (rng.next() - 0.5) * 1.2;
+      pRow = [a, b, c, cu, cv, eu, ev, e, f, pu, pv];
+      mech =
+        mechanismType === 'watt1'
+          ? {
+              type: 'watt1',
+              params: { O2: [0, 0], O4: [1, 0], a, b, c, C: [cu, cv], E: [eu, ev], e, f, P: [pu, pv], branches: [b1, b2], theta0: 0 },
+            }
+          : {
+              type: 'stephenson1',
+              params: { O2: [0, 0], O4: [1, 0], a, b, c, C: [cu, cv], E: [eu, ev], e, f, P: [pu, pv], branches: [b1, b2], theta0: 0 },
+            };
+    } else if (mechanismType === 'watt1Ternary') {
+      const c = 0.14 + rng.next() * 0.28;
+      const a = 0.55 + rng.next() * 0.85;
+      const b = Math.max(0.55, Math.abs(1 - a) + c + 0.1 + rng.next() * 0.8);
+      if (!isFourBarCrankGrashofFast(1, c, b, a)) continue;
+      const cu = (rng.next() - 0.2) * 0.9;
+      const cv = (rng.next() - 0.5) * 0.9;
+      const eu = (rng.next() - 0.2) * 0.45;
+      const ev = (rng.next() - 0.5) * 0.45;
+      const e = 0.65 + rng.next() * 1.1;
+      const f = 0.65 + rng.next() * 1.1;
+      const pu = (rng.next() - 0.2) * 1.2;
+      const pv = (rng.next() - 0.5) * 1.2;
+      pRow = [a, b, c, cu, cv, eu, ev, e, f, pu, pv];
+      mech = {
+        type: 'watt1Ternary',
+        params: { O2: [0, 0], O4: [1, 0], a, b, c, C: [cu, cv], E: [eu, ev], e, f, P: [pu, pv], branches: [b1, b2], theta0: 0 },
+      };
+    } else if (mechanismType === 'watt2Ternary') {
+      const o6x = 1.6 + rng.next() * 0.9;
+      const o6y = (rng.next() - 0.5) * 0.6;
+      const c = 0.14 + rng.next() * 0.26;
+      const a = 0.55 + rng.next() * 0.85;
+      const b = Math.max(0.55, Math.abs(1 - a) + c + 0.1 + rng.next() * 0.8);
+      if (!isFourBarCrankGrashofFast(1, c, b, a)) continue;
+      const eu = (rng.next() - 0.5) * 0.5;
+      const ev = (rng.next() - 0.5) * 0.5;
+      const e = 0.65 + rng.next() * 1.1;
+      const f = 0.65 + rng.next() * 1.1;
+      const pu = (rng.next() - 0.2) * 1.2;
+      const pv = (rng.next() - 0.5) * 1.2;
+      pRow = [o6x, o6y, a, b, c, eu, ev, e, f, pu, pv];
+      mech = {
+        type: 'watt2Ternary',
+        params: { O2: [0, 0], O4: [1, 0], O6: [o6x, o6y], a, b, c, E: [eu, ev], e, f, P: [pu, pv], branches: [b1, b2], theta0: 0 },
+      };
+    } else if (mechanismType === 'stephenson2A') {
+      // Sample exact valid pose at theta=0 with small ternary crank at O2=(0,0) and O4=(1,0)
+      const a = 0.1 + rng.next() * 0.14;
+      const cu = (rng.next() - 0.3) * 0.2;
+      const cv = 0.08 + rng.next() * 0.14;
+      const bx = 0.35 + rng.next() * 0.45;
+      const by = 0.55 + rng.next() * 0.55;
+      const dx = 0.8 + rng.next() * 0.45;
+      const dy = 0.25 + rng.next() * 0.45;
+      const b = Math.hypot(bx - a, by);
+      const c = Math.hypot(dx - cu, dy - cv);
+      const d2 = Math.hypot(dx - bx, dy - by);
+      if (d2 < 0.25) continue;
+      const eu = 0.2 * d2 + rng.next() * 0.5 * d2;
+      const ev = -(0.2 + rng.next() * 0.4) * d2;
+      const ux = (dx - bx) / d2;
+      const uy = (dy - by) / d2;
+      const exW = bx + eu * ux - ev * uy;
+      const eyW = by + eu * uy + ev * ux;
+      const f = Math.hypot(exW - 1, eyW);
+      if (f < 0.35) continue;
+      const pu = (rng.next() - 0.2) * d2 * 1.4;
+      const pv = (rng.next() - 0.5) * d2 * 1.4;
+      pRow = [a, b, c, cu, cv, eu, ev, d2, f, pu, pv];
+      mech = {
+        type: 'stephenson2A',
+        params: {
+          O2: [0, 0], O4: [1, 0], a, C: [cu, cv], b, c, d2, E: [eu, ev], f, P: [pu, pv], theta0: 0,
+          assemblySeed: { B: [bx, by], D: [dx, dy] },
+        },
+      };
+    } else if (mechanismType === 'stephenson2B') {
+      const a = 0.1 + rng.next() * 0.14;
+      const ax = 1 + a;
+      const bx = (rng.next() - 0.5) * 0.3;
+      const by = 0.5 + rng.next() * 0.4;
+      const b = Math.hypot(bx, by);
+      const cu = 0.3 * b + rng.next() * 0.4 * b;
+      const cv = -(0.25 + rng.next() * 0.35) * b;
+      const ubx = bx / b;
+      const uby = by / b;
+      const cxW = cu * ubx - cv * uby;
+      const cyW = cu * uby + cv * ubx;
+      const dx = 0.55 + rng.next() * 0.35;
+      const dy = 0.5 + rng.next() * 0.4;
+      const d2 = Math.hypot(dx - ax, dy);
+      if (d2 < 0.3) continue;
+      const eu = 0.3 * d2 + rng.next() * 0.4 * d2;
+      const ev = (0.15 + rng.next() * 0.3) * d2;
+      const udx = (dx - ax) / d2;
+      const udy = dy / d2;
+      const exW = ax + eu * udx - ev * udy;
+      const eyW = eu * udy + ev * udx;
+      const c = Math.hypot(dx - bx, dy - by);
+      const e = Math.hypot(exW - cxW, eyW - cyW);
+      if (c < 0.25 || e < 0.25) continue;
+      const pu = (rng.next() - 0.2) * d2 * 1.2;
+      const pv = (rng.next() - 0.5) * d2 * 1.2;
+      pRow = [a, b, d2, cu, cv, eu, ev, c, e, pu, pv];
+      mech = {
+        type: 'stephenson2B',
+        params: {
+          O2: [0, 0], O4: [1, 0], a, b, C: [cu, cv], d2, E: [eu, ev], c, e, P: [pu, pv], theta0: 0,
+          assemblySeed: { B: [bx, by], D: [dx, dy] },
+        },
+      };
+    } else {
+      // stephenson3B
+      const o6x = 1.65 + rng.next() * 0.7;
+      const o6y = (rng.next() - 0.5) * 0.4;
+      const f = 0.12 + rng.next() * 0.14;
+      const dxW = o6x + f;
+      const dyW = o6y;
+      const ax = (rng.next() - 0.5) * 0.25;
+      const ay = 0.6 + rng.next() * 0.35;
+      const bx = 1 + (rng.next() - 0.5) * 0.25;
+      const by = 0.6 + rng.next() * 0.35;
+      const a = Math.hypot(ax, ay);
+      const c = Math.hypot(bx - 1, by);
+      const b = Math.hypot(bx - ax, by - ay);
+      const cu = 0.3 * b + rng.next() * 0.4 * b;
+      const cv = 0.25 * b + rng.next() * 0.35 * b;
+      const ux = (bx - ax) / b;
+      const uy = (by - ay) / b;
+      const cxW = ax + cu * ux - cv * uy;
+      const cyW = ay + cu * uy + cv * ux;
+      const d2 = Math.hypot(dxW - cxW, dyW - cyW);
+      if (d2 < 0.4) continue;
+      const pu = (rng.next() - 0.1) * d2 * 0.9;
+      const pv = (rng.next() - 0.5) * d2 * 0.7;
+      pRow = [o6x, o6y, a, b, c, cu, cv, d2, f, pu, pv];
+      mech = {
+        type: 'stephenson3B',
+        params: {
+          O2: [0, 0], O4: [1, 0], O6: [o6x, o6y], a, b, c, C: [cu, cv], d2, f, P: [pu, pv], theta0: 0,
+          assemblySeed: { A: [ax, ay], B: [bx, by] },
+        },
+      };
+    }
+
+    const sweep = sweepMechanism(mech, { numSamples: sweepSamples, mode: 'crank' });
+    if (!sweep.isClosedCircuit) continue;
+
+    // Reject degenerate tiny curves
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (let i = 0; i < sweepSamples; i++) {
+      const x = sweep.px[i]!;
+      const y = sweep.py[i]!;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    if (Math.hypot(maxX - minX, maxY - minY) < 0.05) continue;
+
+    resampleFloat64CurveArcLength(
+      sweep.px,
+      sweep.py,
+      sweepSamples,
+      n,
+      true,
+      scratch.resX,
+      scratch.resY,
+      scratch.cumLen,
+    );
+
+    let mx = 0, my = 0;
+    for (let i = 0; i < n; i++) {
+      mx += scratch.resX[i]!;
+      my += scratch.resY[i]!;
+    }
+    mx /= n;
+    my /= n;
+    for (let i = 0; i < n; i++) {
+      scratch.wRe[i] = scratch.resX[i]! - mx;
+      scratch.wIm[i] = scratch.resY[i]! - my;
+    }
+    fftInPlace(scratch.wRe, scratch.wIm, plan, false);
+    computeShapeSignatureFromSpectrum(scratch.wRe, scratch.wIm, sigBuf, false);
+
+    const key = makeBucketKey(sigBuf);
+    if (isDuplicateSignature(buckets, key, signatures, sigBuf, dedupeL2Sq)) continue;
+
+    const sigOff = count * SIGNATURE_DIM;
+    signatures.set(sigBuf, sigOff);
+    const pOff = count * paramCount;
+    for (let j = 0; j < paramCount; j++) {
+      params[pOff + j] = pRow[j]!;
+    }
+    branches[count] = packTwoBranches(b1, b2);
+
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = [];
+      buckets.set(key, bucket);
+    }
+    bucket.push(count);
+    count++;
+  }
+
+  return {
+    mechanismType,
+    count,
+    signatures: count === targetCount ? signatures : signatures.slice(0, count * SIGNATURE_DIM),
+    params: count === targetCount ? params : params.slice(0, count * paramCount),
+    branches: count === targetCount ? branches : branches.slice(0, count),
+  };
+}
+
 export function generateMechanismAtlasChunk(
   mechanismType: MechanismType,
   options: GenerateAtlasOptions,
 ): GeneratedAtlasChunk {
   if (mechanismType === 'fourbar') return generateFourBarAtlasChunk(options);
   if (mechanismType === 'watt2') return generateWatt2AtlasChunk(options);
-  return generateStephenson3AtlasChunk(options);
+  if (mechanismType === 'stephenson3') return generateStephenson3AtlasChunk(options);
+  return generateCatalogueSixBarAtlasChunk(mechanismType, options);
 }
 
 /**

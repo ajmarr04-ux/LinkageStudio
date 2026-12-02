@@ -1,5 +1,5 @@
 import { evalLinkPointKinematics } from './derivatives.js';
-import { getMechanismTopology } from './plan.js';
+import { getMechanismTopology, getTopologyForMechanism } from './plan.js';
 import { solveRigidPoint } from './solver.js';
 import type {
   AnalysisSummary,
@@ -49,22 +49,61 @@ export function getDefaultLinkCentroidLocal(
   mechanism: MechanismConfig,
   linkId: MovingLinkId,
 ): Vec2 {
-  if (linkId === 'crank') return [mechanism.params.a * 0.5, 0];
+  if (mechanism.type === 'custom') {
+    const link = mechanism.params.graph.links.find((l) => l.group === linkId);
+    const L = link?.lengths?.[0]?.[2] ?? 0;
+    return [L * 0.5, 0];
+  }
+  if (linkId === 'crank') {
+    if (mechanism.type === 'watt1Ternary' || mechanism.type === 'watt2Ternary') {
+      return [(mechanism.params.c + mechanism.params.E[0]) / 3, mechanism.params.E[1] / 3];
+    }
+    if (mechanism.type === 'stephenson1' || mechanism.type === 'stephenson2A') {
+      return [(mechanism.params.a + mechanism.params.C[0]) / 3, mechanism.params.C[1] / 3];
+    }
+    if (mechanism.type === 'stephenson3B') return [mechanism.params.f * 0.5, 0];
+    return [mechanism.params.a * 0.5, 0];
+  }
   if (linkId === 'coupler1') {
     if (mechanism.type === 'fourbar' || mechanism.type === 'sliderCrank' || mechanism.type === 'actuatorFourBar') {
       return [(mechanism.params.b + mechanism.params.P[0]) / 3, mechanism.params.P[1] / 3];
     }
-    if (mechanism.type === 'stephenson3' || mechanism.type === 'watt1') {
+    if (
+      mechanism.type === 'stephenson3' ||
+      mechanism.type === 'stephenson3B' ||
+      mechanism.type === 'watt1' ||
+      mechanism.type === 'watt1Ternary'
+    ) {
       return [(mechanism.params.b + mechanism.params.C[0]) / 3, mechanism.params.C[1] / 3];
     }
-    if (mechanism.type === 'watt2' || mechanism.type === 'sixbarSlider') {
+    if (mechanism.type === 'stephenson2B') {
+      return [(mechanism.params.d2 + mechanism.params.E[0]) / 3, mechanism.params.E[1] / 3];
+    }
+    if (
+      mechanism.type === 'watt2' ||
+      mechanism.type === 'watt2Ternary' ||
+      mechanism.type === 'stephenson1' ||
+      mechanism.type === 'stephenson2A' ||
+      mechanism.type === 'sixbarSlider'
+    ) {
       return [mechanism.params.b * 0.5, 0];
     }
     return [0, 0];
   }
   if (linkId === 'rocker1') {
-    if (mechanism.type === 'watt2' || mechanism.type === 'watt1' || mechanism.type === 'sixbarSlider') {
+    if (
+      mechanism.type === 'watt2' ||
+      mechanism.type === 'watt1' ||
+      mechanism.type === 'stephenson1' ||
+      mechanism.type === 'sixbarSlider'
+    ) {
       return [(mechanism.params.c + mechanism.params.E[0]) / 3, mechanism.params.E[1] / 3];
+    }
+    if (mechanism.type === 'stephenson2B') {
+      return [(mechanism.params.b + mechanism.params.C[0]) / 3, mechanism.params.C[1] / 3];
+    }
+    if (mechanism.type === 'watt1Ternary' || mechanism.type === 'watt2Ternary' || mechanism.type === 'stephenson3B') {
+      return [mechanism.params.a * 0.5, 0];
     }
     if (mechanism.type === 'invertedSliderCrank') {
       return [
@@ -72,23 +111,51 @@ export function getDefaultLinkCentroidLocal(
         mechanism.params.P[1] / 3,
       ];
     }
-    if (mechanism.type === 'fourbar' || mechanism.type === 'stephenson3' || mechanism.type === 'actuatorFourBar') {
+    if (
+      mechanism.type === 'fourbar' ||
+      mechanism.type === 'stephenson3' ||
+      mechanism.type === 'stephenson2A' ||
+      mechanism.type === 'actuatorFourBar'
+    ) {
       return [mechanism.params.c * 0.5, 0];
     }
     return [0, 0];
   }
   if (linkId === 'coupler2') {
-    if (mechanism.type === 'watt2' || mechanism.type === 'watt1' || mechanism.type === 'sixbarSlider') {
+    if (
+      mechanism.type === 'watt2' ||
+      mechanism.type === 'watt2Ternary' ||
+      mechanism.type === 'watt1' ||
+      mechanism.type === 'watt1Ternary' ||
+      mechanism.type === 'stephenson1' ||
+      mechanism.type === 'sixbarSlider'
+    ) {
       return [(mechanism.params.e + mechanism.params.P[0]) / 3, mechanism.params.P[1] / 3];
     }
-    if (mechanism.type === 'stephenson3') {
+    if (mechanism.type === 'stephenson3' || mechanism.type === 'stephenson3B') {
       return [(mechanism.params.d2 + mechanism.params.P[0]) / 3, mechanism.params.P[1] / 3];
+    }
+    if (mechanism.type === 'stephenson2A') {
+      return [(mechanism.params.d2 + mechanism.params.E[0]) / 3, mechanism.params.E[1] / 3];
+    }
+    if (mechanism.type === 'stephenson2B') {
+      return [mechanism.params.c * 0.5, 0];
     }
   }
   if (linkId === 'rocker2') {
-    if (mechanism.type === 'watt2' || mechanism.type === 'watt1' || mechanism.type === 'stephenson3') {
+    if (
+      mechanism.type === 'watt2' ||
+      mechanism.type === 'watt2Ternary' ||
+      mechanism.type === 'watt1' ||
+      mechanism.type === 'watt1Ternary' ||
+      mechanism.type === 'stephenson1' ||
+      mechanism.type === 'stephenson2A' ||
+      mechanism.type === 'stephenson3'
+    ) {
       return [mechanism.params.f * 0.5, 0];
     }
+    if (mechanism.type === 'stephenson2B') return [mechanism.params.e * 0.5, 0];
+    if (mechanism.type === 'stephenson3B') return [mechanism.params.c * 0.5, 0];
   }
   if (linkId === 'actuator' && mechanism.type === 'actuatorFourBar') {
     return [(mechanism.params.minLength + mechanism.params.maxLength) * 0.25, 0];
@@ -131,7 +198,7 @@ export function resolveAnchorPositionAtPose(
     if (!pt || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) return null;
     return [pt[0], pt[1]];
   }
-  const topo = getMechanismTopology(mechanism.type);
+  const topo = getTopologyForMechanism(mechanism);
   const link = topo.links.find((l) => l.group === anchor.linkId);
   if (!link) return null;
   const p1 = pose.joints[link.j1];
@@ -148,15 +215,28 @@ function getGroundMap(mechanism: MechanismConfig): GroundMap {
   switch (mechanism.type) {
     case 'fourbar':
     case 'watt1':
+    case 'watt1Ternary':
+    case 'stephenson1':
+    case 'stephenson2A':
+    case 'stephenson2B':
     case 'invertedSliderCrank':
     case 'sixbarSlider':
       return { O2: mechanism.params.O2, O4: mechanism.params.O4 };
     case 'sliderCrank':
       return { O2: mechanism.params.O2 };
     case 'watt2':
+    case 'watt2Ternary':
     case 'stephenson3':
+    case 'stephenson3B':
     case 'actuatorFourBar':
       return { O2: mechanism.params.O2, O4: mechanism.params.O4, O6: mechanism.params.O6 };
+    case 'custom': {
+      const map: GroundMap = {};
+      for (const j of mechanism.params.graph.joints) {
+        if (j.ground && j.pos) map[j.id] = j.pos;
+      }
+      return map;
+    }
   }
 }
 
@@ -334,7 +414,16 @@ export function evaluateKineticsSweep(
   const omegaCrank = isActuator ? (rpm / 60) * 2 * actStroke : rpmToRadPerSec(rpm);
   const absOmega = Math.abs(omegaCrank);
   const omegaSq = omegaCrank * omegaCrank;
-  const crankLen = mechanism.params.a;
+  const crankLen =
+    mechanism.type === 'custom'
+      ? mechanism.params.graph.input.kind === 'rotary'
+        ? mechanism.params.graph.input.length
+        : mechanism.params.graph.input.armLength
+      : mechanism.type === 'watt1Ternary' || mechanism.type === 'watt2Ternary'
+        ? mechanism.params.c
+        : mechanism.type === 'stephenson3B'
+          ? mechanism.params.f
+          : mechanism.params.a;
 
   // Virtual-work unit conversion factors:
   // Rotary (q = rad):   F(N) * dP/dq(mm/rad) * 1e-3 -> N·m; M(N·m) * dphi/dq(rad/rad) * 1 -> N·m
@@ -354,7 +443,10 @@ export function evaluateKineticsSweep(
   const traceAccelMmS2 = new Float64Array(n);
 
   const groundMap = getGroundMap(mechanism);
-  const movingLinks = getMovingLinksForMechanism(mechanism.type);
+  const topo = getTopologyForMechanism(mechanism);
+  const movingLinks = topo.links
+    .filter((l) => l.group !== 'ground')
+    .map((l) => ({ id: l.group as MovingLinkId, label: l.label, j1: l.j1, j2: l.j2 }));
   const linkDefMap = new Map<MovingLinkId, { j1: string; j2: string }>();
   for (const ml of movingLinks) {
     linkDefMap.set(ml.id, { j1: ml.j1, j2: ml.j2 });
@@ -418,27 +510,64 @@ export function evaluateKineticsSweep(
   }
 
   const getLinkLen = (linkId: MovingLinkId): number => {
-    if (linkId === 'crank') return mechanism.params.a;
+    if (mechanism.type === 'custom') {
+      const lk = mechanism.params.graph.links.find((l) => l.group === linkId);
+      return lk?.lengths?.[0]?.[2] ?? 1;
+    }
+    if (linkId === 'crank') return crankLen;
     if (linkId === 'coupler1') {
       if (mechanism.type === 'invertedSliderCrank') return 1;
+      if (mechanism.type === 'stephenson2B') return mechanism.params.d2;
       return mechanism.params.b;
     }
     if (linkId === 'rocker1') {
       if (mechanism.type === 'invertedSliderCrank') return mechanism.params.slotLength;
       if (mechanism.type === 'sliderCrank') return 1;
+      if (
+        mechanism.type === 'watt1Ternary' ||
+        mechanism.type === 'watt2Ternary' ||
+        mechanism.type === 'stephenson3B'
+      ) {
+        return mechanism.params.a;
+      }
+      if (mechanism.type === 'stephenson2B') return mechanism.params.b;
       return mechanism.params.c;
     }
     if (linkId === 'coupler2') {
-      if (mechanism.type === 'watt2' || mechanism.type === 'watt1' || mechanism.type === 'sixbarSlider') {
+      if (
+        mechanism.type === 'watt2' ||
+        mechanism.type === 'watt2Ternary' ||
+        mechanism.type === 'watt1' ||
+        mechanism.type === 'watt1Ternary' ||
+        mechanism.type === 'stephenson1' ||
+        mechanism.type === 'sixbarSlider'
+      ) {
         return mechanism.params.e;
       }
-      if (mechanism.type === 'stephenson3') return mechanism.params.d2;
+      if (
+        mechanism.type === 'stephenson3' ||
+        mechanism.type === 'stephenson3B' ||
+        mechanism.type === 'stephenson2A'
+      ) {
+        return mechanism.params.d2;
+      }
+      if (mechanism.type === 'stephenson2B') return mechanism.params.c;
       return 1;
     }
     if (linkId === 'rocker2') {
-      if (mechanism.type === 'watt2' || mechanism.type === 'watt1' || mechanism.type === 'stephenson3') {
+      if (
+        mechanism.type === 'watt2' ||
+        mechanism.type === 'watt2Ternary' ||
+        mechanism.type === 'watt1' ||
+        mechanism.type === 'watt1Ternary' ||
+        mechanism.type === 'stephenson1' ||
+        mechanism.type === 'stephenson2A' ||
+        mechanism.type === 'stephenson3'
+      ) {
         return mechanism.params.f;
       }
+      if (mechanism.type === 'stephenson2B') return mechanism.params.e;
+      if (mechanism.type === 'stephenson3B') return mechanism.params.c;
       return 1;
     }
     if (linkId === 'actuator' && mechanism.type === 'actuatorFourBar') {

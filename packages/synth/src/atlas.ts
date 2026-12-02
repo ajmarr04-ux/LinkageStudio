@@ -5,13 +5,13 @@ import {
   FOURBAR_ATLAS_PARAM_COUNT,
   resampleFloat64CurveArcLength,
   SIGNATURE_DIM,
+  SIXBAR_ATLAS_PARAM_COUNT,
   STEPHENSON3_ATLAS_PARAM_COUNT,
   sweepFourBarFast,
+  sweepMechanism,
   sweepStephenson3Fast,
   sweepWatt2Fast,
-  transformFourBar,
-  transformStephenson3,
-  transformWatt2,
+  transformMechanism,
   unpackTwoBranches,
   WATT2_ATLAS_PARAM_COUNT,
   type Branch,
@@ -222,7 +222,7 @@ export function lookupAtlasSeeds(
       };
       baseMech = { type: 'watt2', params: p };
       branches = [b1, b2];
-    } else {
+    } else if (mechType === 'stephenson3') {
       const pOff = idx * STEPHENSON3_ATLAS_PARAM_COUNT;
       const o6x = paramsArr[pOff]!;
       const o6y = paramsArr[pOff + 1]!;
@@ -247,6 +247,48 @@ export function lookupAtlasSeeds(
       };
       baseMech = { type: 'stephenson3', params: p };
       branches = [b1, b2];
+    } else {
+      const pOff = idx * SIXBAR_ATLAS_PARAM_COUNT;
+      const p0 = paramsArr[pOff]!;
+      const p1 = paramsArr[pOff + 1]!;
+      const p2 = paramsArr[pOff + 2]!;
+      const p3 = paramsArr[pOff + 3]!;
+      const p4 = paramsArr[pOff + 4]!;
+      const p5 = paramsArr[pOff + 5]!;
+      const p6 = paramsArr[pOff + 6]!;
+      const p7 = paramsArr[pOff + 7]!;
+      const p8 = paramsArr[pOff + 8]!;
+      const p9 = paramsArr[pOff + 9]!;
+      const p10 = paramsArr[pOff + 10]!;
+      const [b1, b2] = unpackTwoBranches(branchesArr[idx]!);
+      if (mechType === 'watt1') {
+        baseMech = { type: 'watt1', params: { O2: [0, 0], O4: [1, 0], a: p0, b: p1, c: p2, C: [p3, p4], E: [p5, p6], e: p7, f: p8, P: [p9, p10], branches: [b1, b2], theta0: 0 } };
+        branches = [b1, b2];
+      } else if (mechType === 'watt1Ternary') {
+        baseMech = { type: 'watt1Ternary', params: { O2: [0, 0], O4: [1, 0], a: p0, b: p1, c: p2, C: [p3, p4], E: [p5, p6], e: p7, f: p8, P: [p9, p10], branches: [b1, b2], theta0: 0 } };
+        branches = [b1, b2];
+      } else if (mechType === 'watt2Ternary') {
+        baseMech = { type: 'watt2Ternary', params: { O2: [0, 0], O4: [1, 0], O6: [p0, p1], a: p2, b: p3, c: p4, E: [p5, p6], e: p7, f: p8, P: [p9, p10], branches: [b1, b2], theta0: 0 } };
+        branches = [b1, b2];
+      } else if (mechType === 'stephenson1') {
+        baseMech = { type: 'stephenson1', params: { O2: [0, 0], O4: [1, 0], a: p0, b: p1, c: p2, C: [p3, p4], E: [p5, p6], e: p7, f: p8, P: [p9, p10], branches: [b1, b2], theta0: 0 } };
+        branches = [b1, b2];
+      } else if (mechType === 'stephenson2A') {
+        baseMech = { type: 'stephenson2A', params: { O2: [0, 0], O4: [1, 0], a: p0, b: p1, c: p2, C: [p3, p4], E: [p5, p6], d2: p7, f: p8, P: [p9, p10], theta0: 0 } };
+        branches = [1];
+      } else if (mechType === 'stephenson2B') {
+        baseMech = { type: 'stephenson2B', params: { O2: [0, 0], O4: [1, 0], a: p0, b: p1, d2: p2, C: [p3, p4], E: [p5, p6], c: p7, e: p8, P: [p9, p10], theta0: 0 } };
+        branches = [1];
+      } else if (mechType === 'stephenson3B') {
+        baseMech = { type: 'stephenson3B', params: { O2: [0, 0], O4: [1, 0], O6: [p0, p1], a: p2, b: p3, c: p4, C: [p5, p6], d2: p7, f: p8, P: [p9, p10], theta0: 0 } };
+        branches = [1];
+      } else {
+        continue;
+      }
+      const sw = sweepMechanism(baseMech, { numSamples: scratch.sweepCount, mode: 'crank' });
+      if (!sw.isClosedCircuit) continue;
+      scratch.sweepPx.set(sw.px);
+      scratch.sweepPy.set(sw.py);
     }
 
     resampleFloat64CurveArcLength(
@@ -272,23 +314,7 @@ export function lookupAtlasSeeds(
 
     if (!Number.isFinite(align.scale) || align.scale <= 1e-4 || align.scale > 1e5) continue;
 
-    let aligned: MechanismConfig;
-    if (baseMech.type === 'fourbar') {
-      aligned = {
-        type: 'fourbar',
-        params: transformFourBar(baseMech.params, align.scale, align.rotRad, align.tx, align.ty),
-      };
-    } else if (baseMech.type === 'watt2') {
-      aligned = {
-        type: 'watt2',
-        params: transformWatt2(baseMech.params, align.scale, align.rotRad, align.tx, align.ty),
-      };
-    } else {
-      aligned = {
-        type: 'stephenson3',
-        params: transformStephenson3(baseMech.params, align.scale, align.rotRad, align.tx, align.ty),
-      };
-    }
+    const aligned = transformMechanism(baseMech, align.scale, align.rotRad, align.tx, align.ty);
 
     const vec = mechanismToVector(aligned);
     const fit = createEmptyFitness();

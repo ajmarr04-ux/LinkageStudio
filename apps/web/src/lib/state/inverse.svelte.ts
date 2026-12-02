@@ -133,12 +133,19 @@ class InverseStore {
   atlasStatuses = $state<Record<MechanismType, AtlasStatusState>>({
     fourbar: { state: 'idle', count: 0 },
     watt1: { state: 'idle', count: 0 },
+    watt1Ternary: { state: 'idle', count: 0 },
     watt2: { state: 'idle', count: 0 },
+    watt2Ternary: { state: 'idle', count: 0 },
+    stephenson1: { state: 'idle', count: 0 },
+    stephenson2A: { state: 'idle', count: 0 },
+    stephenson2B: { state: 'idle', count: 0 },
     stephenson3: { state: 'idle', count: 0 },
+    stephenson3B: { state: 'idle', count: 0 },
     sliderCrank: { state: 'idle', count: 0 },
     invertedSliderCrank: { state: 'idle', count: 0 },
     sixbarSlider: { state: 'idle', count: 0 },
     actuatorFourBar: { state: 'idle', count: 0 },
+    custom: { state: 'idle', count: 0 },
   });
 
   private pool: SynthesisWorkerPool | null = null;

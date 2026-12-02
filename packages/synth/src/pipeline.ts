@@ -20,7 +20,7 @@ import { JDEIsland } from './jde.js';
 import { polishMechanismLM } from './lm.js';
 import { finalizeCandidate, rankAndDedupeRaw, type RawCandidate } from './rank.js';
 import {
-  EFFORT_BUDGET_MS,
+  estimateSynthesisDurationMs,
   type SynthesisCandidate,
   type SynthesisConstraints,
   type SynthesisOptions,
@@ -91,7 +91,7 @@ export function runMechanismSynthesis(
   );
 
   const dim = dimForMechanismType(mechanismType);
-  const budgetMs = options.timeBudgetMs ?? EFFORT_BUDGET_MS[options.effort];
+  const budgetMs = options.timeBudgetMs ?? estimateSynthesisDurationMs([mechanismType], options.effort);
   const maxEvals = options.maxEvaluations ?? Infinity;
   const searchBudgetMs = Math.max(250, budgetMs * 0.88);
   const popSize = 10 * dim; // 90 for 4-bar, 150 for 6-bar

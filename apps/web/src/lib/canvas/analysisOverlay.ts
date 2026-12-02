@@ -1,5 +1,5 @@
 import {
-  getMechanismTopology,
+  getTopologyForMechanism,
   isAngleInWindow,
   resolveAnchorPositionAtPose,
   rpmToRadPerSec,
@@ -168,12 +168,18 @@ export function renderAnalysisOverlay(
   // 3. Velocity vectors on moving joints
   if (!scene.showVelocityVectors || scene.poseDerivatives.singular) return;
   const omegaCrank = rpmToRadPerSec(scene.rpm);
-  const crankRefSpeed = Math.max(1e-6, scene.mechanism.params.a * Math.abs(omegaCrank));
+  const crankLen =
+    scene.mechanism.type === 'custom'
+      ? scene.mechanism.params.graph.input.kind === 'rotary'
+        ? scene.mechanism.params.graph.input.length
+        : scene.mechanism.params.graph.input.armLength
+      : scene.mechanism.params.a;
+  const crankRefSpeed = Math.max(1e-6, crankLen * Math.abs(omegaCrank));
   // Normalize so crank-tip speed renders at ~48 px * velocityScale
   const pxPerMmS = (48 * Math.max(0.2, scene.velocityScale)) / crankRefSpeed;
 
   const velColor = isDark ? '#34d399' : '#059669';
-  const topo = getMechanismTopology(scene.mechanism.type);
+  const topo = getTopologyForMechanism(scene.mechanism);
 
   for (const jid of topo.movingJoints) {
     const pt = scene.pose.joints[jid];

@@ -1,4 +1,5 @@
 import type {
+  AssemblyModeInfo,
   Branch,
   FourBarParams,
   FourBarPose,
@@ -13,7 +14,8 @@ import type {
   Watt2Params,
 } from './types.js';
 import { TWO_PI, normalizeAngleRad } from './units.js';
-import { createSolvePlan, executeSolvePlan, getMechanismTopology } from './plan.js';
+import { createSolvePlan, executeSolvePlan, getTopologyForMechanism } from './plan.js';
+import { findOtherAssemblies, solveNewtonGroup } from './newton.js';
 
 export interface DyadResult {
   assembled: boolean;
@@ -547,13 +549,39 @@ export function sweepFourBar(params: FourBarParams, options: SweepOptions = {}):
   };
 }
 
+function getMechanismBranches(mechanism: MechanismConfig): Branch[] {
+  switch (mechanism.type) {
+    case 'fourbar':
+    case 'sliderCrank':
+      return [mechanism.params.branch];
+    case 'invertedSliderCrank':
+    case 'stephenson2A':
+    case 'stephenson2B':
+    case 'stephenson3B':
+      return [];
+    case 'custom':
+      return [...mechanism.params.graph.branches];
+    default:
+      return [...mechanism.params.branches];
+  }
+}
+
+function getMechanismTheta0(mechanism: MechanismConfig): number {
+  if (mechanism.type === 'actuatorFourBar') return 0;
+  if (mechanism.type === 'custom') {
+    return mechanism.params.graph.input.kind === 'rotary' ? mechanism.params.graph.input.theta0 : 0;
+  }
+  return mechanism.params.theta0;
+}
+
 /**
- * Solve a single pose for any supported mechanism (4-bar, Watt II, Stephenson III).
+ * Solve a single pose for any supported mechanism (closed-form or Newton-iterative).
  */
 export function solveMechanismPose(
   mechanism: MechanismConfig,
   theta: number,
   branchOverrides?: Branch[],
+  warmStartJoints?: Record<string, Vec2>,
 ): MechanismPose {
   if (mechanism.type === 'fourbar') {
     const p = mechanism.params;
@@ -731,10 +759,29 @@ export function solveMechanismPose(
     };
   }
 
-  // Compiled-plan execution for Watt I, slider-crank, inverted slider-crank, 6-bar slider, and actuator 4-bar
+  // Compiled-plan execution for all other catalogue mechanisms & custom graphs
   const plan = createSolvePlan(mechanism);
-  const topo = getMechanismTopology(mechanism.type);
-  const res = executeSolvePlan(plan, theta, branchOverrides);
+  const topo = getTopologyForMechanism(mechanism);
+
+  let seed = warmStartJoints;
+  if (!seed && plan.solveClass === 'iterative' && plan.inputKind === 'rotary') {
+    // March smoothly along shortest angular arc from theta0 to theta to preserve branch continuity
+    const t0 = getMechanismTheta0(mechanism);
+    let delta = normalizeAngleRad(theta - t0);
+    if (delta > Math.PI) delta -= TWO_PI;
+    const nSteps = Math.max(1, Math.ceil(Math.abs(delta) / 0.175)); // ~10 deg steps
+    if (nSteps > 1) {
+      let curSeed: Record<string, Vec2> | undefined;
+      for (let s = 0; s < nSteps; s++) {
+        const q = t0 + (delta * s) / nSteps;
+        const r = executeSolvePlan(plan, q, branchOverrides, curSeed);
+        if (r.assembled) curSeed = r.joints;
+      }
+      seed = curSeed;
+    }
+  }
+
+  const res = executeSolvePlan(plan, theta, branchOverrides, seed);
 
   const joints: Record<string, Vec2> = {};
   for (const jid of topo.allJoints) {
@@ -752,11 +799,7 @@ export function solveMechanismPose(
   const branches: Branch[] =
     branchOverrides && branchOverrides.length > 0
       ? [...branchOverrides]
-      : mechanism.type === 'sliderCrank'
-        ? [mechanism.params.branch]
-        : mechanism.type === 'invertedSliderCrank'
-          ? []
-          : [...mechanism.params.branches];
+      : getMechanismBranches(mechanism);
 
   return {
     type: mechanism.type,
@@ -769,8 +812,22 @@ export function solveMechanismPose(
     h,
     ...(res.pressureAngles.length > 0 ? { pressureAngles: res.pressureAngles } : {}),
     ...(res.sliderPositions.length > 0 ? { sliderPositions: res.sliderPositions } : {}),
+    ...(res.maxResidualMm !== undefined ? { maxResidualMm: res.maxResidualMm } : {}),
+    ...(res.detJ !== undefined ? { detJ: res.detJ } : {}),
     branches,
   };
+}
+
+/**
+ * Find distinct assembly modes at `theta` for an iterative mechanism using multi-start Newton.
+ */
+export function solveMechanismOtherAssemblies(
+  mechanism: MechanismConfig,
+  theta: number,
+  currentJoints?: Record<string, Vec2>,
+): AssemblyModeInfo[] {
+  const plan = createSolvePlan(mechanism);
+  return findOtherAssemblies(plan, theta, currentJoints);
 }
 
 /**
@@ -977,15 +1034,16 @@ function sweepCompiledMechanism(
   mode: 'crank' | 'circuit',
 ): MechanismSweepResult {
   const plan = createSolvePlan(mechanism);
-  const topo = getMechanismTopology(mechanism.type);
+  const topo = getTopologyForMechanism(mechanism);
   const isActuator = plan.inputKind === 'actuator';
+  const traceId = plan.traceJoint;
 
   const thetas = new Float64Array(numSamples);
   const px = new Float64Array(numSamples);
   const py = new Float64Array(numSamples);
   const jointTracks: Record<string, { x: Float64Array; y: Float64Array }> = {};
   for (const jid of topo.movingJoints) {
-    if (jid === 'P') {
+    if (jid === traceId) {
       jointTracks[jid] = { x: px, y: py };
     } else {
       jointTracks[jid] = { x: new Float64Array(numSamples), y: new Float64Array(numSamples) };
@@ -1006,19 +1064,10 @@ function sweepCompiledMechanism(
   const assembled = new Uint8Array(numSamples);
   const failedDyad = new Uint8Array(numSamples);
 
-  const defaultBranches: Branch[] =
-    mechanism.type === 'sliderCrank'
-      ? [mechanism.params.branch]
-      : mechanism.type === 'invertedSliderCrank'
-        ? []
-        : mechanism.type === 'fourbar'
-          ? [mechanism.params.branch]
-          : [...mechanism.params.branches];
-
+  const defaultBranches = getMechanismBranches(mechanism);
   const branches: Int8Array[] = defaultBranches.map(() => new Int8Array(numSamples));
 
-  const theta0 =
-    mechanism.type === 'actuatorFourBar' ? 0 : mechanism.params.theta0;
+  const theta0 = getMechanismTheta0(mechanism);
   const actMin = plan.actuatorBounds?.[0] ?? 10;
   const actMax = plan.actuatorBounds?.[1] ?? 100;
   const step = isActuator
@@ -1036,9 +1085,17 @@ function sweepCompiledMechanism(
   const movingJoints = topo.movingJoints;
   const movingCount = movingJoints.length;
 
+  // Newton branch-continuation state
+  let prevNewtonJoints: Record<string, Vec2> | undefined;
+  let prev2NewtonJoints: Record<string, Vec2> | undefined;
+  let prevDetJ: number | undefined;
+  let maxResidualMm: number | undefined;
+  const singularityAngles: number[] = [];
+
   for (let i = 0; i < numSamples; i++) {
     const q = isActuator ? actMin + i * step : theta0 + i * step;
-    thetas[i] = isActuator ? q : normalizeAngleRad(q);
+    const qNorm = isActuator ? q : normalizeAngleRad(q);
+    thetas[i] = qNorm;
     for (let b = 0; b < defaultBranches.length; b++) {
       branches[b]![i] = defaultBranches[b]!;
     }
@@ -1062,7 +1119,75 @@ function sweepCompiledMechanism(
 
     for (let sIdx = 0; sIdx < stepCount; sIdx++) {
       const st = steps[sIdx]!;
-      const outTr = jointTracks[st.out]!;
+
+      if (st.kind === 'newton') {
+        // Gather currently known joints for this sample
+        const knownNow: Record<string, Vec2> = {};
+        for (const [gid, gpt] of Object.entries(gPos)) {
+          knownNow[gid] = gpt;
+        }
+        for (let m = 0; m < movingCount; m++) {
+          const mid = movingJoints[m]!;
+          const tr = jointTracks[mid]!;
+          const mx = tr.x[i]!;
+          const my = tr.y[i]!;
+          if (Number.isFinite(mx) && Number.isFinite(my)) {
+            knownNow[mid] = [mx, my];
+          }
+        }
+
+        // Build linear extrapolation predictor when two prior consecutive poses exist
+        let seedForStep = prevNewtonJoints;
+        if (prevNewtonJoints && prev2NewtonJoints) {
+          const pred: Record<string, Vec2> = {};
+          for (const uid of st.unknownJoints) {
+            const p1 = prevNewtonJoints[uid];
+            const p2 = prev2NewtonJoints[uid];
+            if (p1 && p2) {
+              pred[uid] = [2 * p1[0] - p2[0], 2 * p1[1] - p2[1]];
+            } else if (p1) {
+              pred[uid] = p1;
+            }
+          }
+          seedForStep = pred;
+        }
+
+        let res = solveNewtonGroup(st, knownNow, seedForStep);
+        if (!res.assembled && prevNewtonJoints && seedForStep !== prevNewtonJoints) {
+          res = solveNewtonGroup(st, knownNow, prevNewtonJoints);
+        }
+        if (!res.assembled) {
+          ok = false;
+          failCode = dyadIdx === 0 ? 1 : 2;
+          prev2NewtonJoints = undefined;
+          break;
+        }
+
+        for (const [jid, pt] of Object.entries(res.joints)) {
+          const tr = jointTracks[jid];
+          if (tr) {
+            tr.x[i] = pt[0];
+            tr.y[i] = pt[1];
+          }
+        }
+
+        maxResidualMm =
+          maxResidualMm === undefined
+            ? res.maxResidualMm
+            : Math.max(maxResidualMm, res.maxResidualMm);
+
+        if (prevDetJ !== undefined && prevDetJ * res.detJ < 0) {
+          singularityAngles.push(qNorm);
+        }
+        prevDetJ = res.detJ;
+        prev2NewtonJoints = prevNewtonJoints;
+        prevNewtonJoints = res.joints;
+        dyadIdx++;
+        continue;
+      }
+
+      const outTr = jointTracks[st.out];
+      if (!outTr) continue;
 
       if (st.kind === 'crank') {
         const piv = gPos[st.pivot]!;
@@ -1229,6 +1354,8 @@ function sweepCompiledMechanism(
     failedDyad,
     branches,
     isClosedCircuit: !isActuator && allAssembled,
+    ...(maxResidualMm !== undefined ? { maxResidualMm } : {}),
+    ...(singularityAngles.length > 0 ? { singularityAngles } : {}),
   };
 }
 

@@ -21,6 +21,27 @@ export const EFFORT_BUDGET_MS: Record<EffortPreset, number> = {
   thorough: 120_000,
 };
 
+/** Iterative Newton-triad types cost ~5x more per evaluation than closed-form dyads. */
+export const ITERATIVE_EFFORT_MULTIPLIER = 5;
+
+export function isIterativeMechanismType(type: MechanismType): boolean {
+  return type === 'stephenson2A' || type === 'stephenson2B' || type === 'stephenson3B';
+}
+
+/**
+ * Estimate expected synthesis run time (ms) for a set of mechanism types and effort preset,
+ * accounting for iterative Newton-triad evaluation overhead.
+ */
+export function estimateSynthesisDurationMs(
+  types: readonly MechanismType[],
+  effort: EffortPreset,
+): number {
+  const base = EFFORT_BUDGET_MS[effort];
+  if (types.length === 0) return base;
+  const hasIterative = types.some((t) => isIterativeMechanismType(t));
+  return hasIterative ? base * ITERATIVE_EFFORT_MULTIPLIER : base;
+}
+
 export interface SynthesisConstraints {
   /** Hard: crank rotates 360° continuously on one branch (default true) */
   fullRotation: boolean;

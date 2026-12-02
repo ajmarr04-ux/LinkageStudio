@@ -76,6 +76,52 @@
     {/each}
   </section>
 
+  <!-- v2.4 Newton Triad Diagnostics & Find Other Assemblies -->
+  {#if d.solveClass === 'iterative'}
+    <section class="card" id="diag-newton-card">
+      <div class="card-head">
+        <h2>Newton Triad Solver</h2>
+        <span class="badge badge-neutral">Iterative</span>
+      </div>
+      {#if d.maxLoopResidualMm !== undefined}
+        <div class="stat-row">
+          <span>Max Loop Residual</span>
+          <strong class="mono" id="diag-loop-residual">{d.maxLoopResidualMm.toExponential(2)} mm</strong>
+        </div>
+      {/if}
+      {#if d.singularityAngles && d.singularityAngles.length > 0}
+        <div class="stat-row">
+          <span>Jacobian Singularities</span>
+          <span class="badge badge-warning">{d.singularityAngles.length} detected</span>
+        </div>
+      {/if}
+      <div style="margin-top: 8px;">
+        <button
+          type="button"
+          id="btn-find-other-assemblies"
+          class="btn-assemblies"
+          onclick={() => studio.findOtherAssemblies()}
+        >
+          Find Other Assemblies
+        </button>
+      </div>
+      {#if studio.otherAssemblies.length > 0}
+        <div class="assembly-list" id="assembly-modes-list">
+          {#each studio.otherAssemblies as mode (mode.id)}
+            <button
+              type="button"
+              class="assembly-item"
+              onclick={() => studio.applyAssemblyMode(mode)}
+            >
+              <span>Mode #{mode.id + 1} (det {mode.detJSign >= 0 ? '+' : '−'})</span>
+              <span class="mono">{mode.maxResidualMm.toExponential(1)} mm</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </section>
+  {/if}
+
   <!-- v2.2 Slider Diagnostics -->
   {#if d.sliderDiagnostics && d.sliderDiagnostics.length > 0}
     <section class="card" id="diag-slider-card">
@@ -449,5 +495,47 @@
     font-family: var(--font-sans);
     font-size: 10px;
     color: var(--text-muted);
+  }
+
+  .btn-assemblies {
+    width: 100%;
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+    cursor: pointer;
+  }
+
+  .btn-assemblies:hover {
+    background: var(--accent);
+    color: #fff;
+  }
+
+  .assembly-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 8px;
+  }
+
+  .assembly-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 5px 8px;
+    font-size: 11px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    cursor: pointer;
+  }
+
+  .assembly-item:hover {
+    border-color: var(--accent);
+    background: var(--accent-soft);
   }
 </style>

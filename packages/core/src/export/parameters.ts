@@ -1,5 +1,5 @@
 import { getLinkBarWidth, getLinkLayer, getLinkThickness } from '../physical.js';
-import { getMechanismTopology } from '../plan.js';
+import { getTopologyForMechanism } from '../plan.js';
 import type { MechanismConfig, MovingLinkId, SessionPhysical, Unit } from '../types.js';
 import { mmToDisplay, radToDeg } from '../units.js';
 
@@ -179,7 +179,7 @@ export function getNamedMechanismParameters(
       { name: 'branch_1', value: p.branches[0], unit: '1', description: 'Loop 1 assembly branch (+1 or -1)' },
       { name: 'branch_2', value: p.branches[1], unit: '1', description: 'Slider assembly branch (+1 or -1)' },
     );
-  } else {
+  } else if (mechanism.type === 'actuatorFourBar') {
     const p = mechanism.params;
     rows.push(
       { name: 'O2_x', value: len(p.O2[0]), unit, description: 'Actuator base pivot O2 X coordinate' },
@@ -199,6 +199,62 @@ export function getNamedMechanismParameters(
       { name: 'branch_1', value: p.branches[0], unit: '1', description: 'Actuator dyad assembly branch (+1 or -1)' },
       { name: 'branch_2', value: p.branches[1], unit: '1', description: 'Driven 4-bar assembly branch (+1 or -1)' },
     );
+  } else if (mechanism.type === 'custom') {
+    const g = mechanism.params.graph;
+    for (const j of g.joints) {
+      if (j.ground && j.pos) {
+        rows.push(
+          { name: `${j.id}_x`, value: len(j.pos[0]), unit, description: `Ground pivot ${j.id} X coordinate` },
+          { name: `${j.id}_y`, value: len(j.pos[1]), unit, description: `Ground pivot ${j.id} Y coordinate` },
+        );
+      }
+    }
+    for (const lk of g.links) {
+      if (!lk.lengths) continue;
+      for (const [j1, j2, L] of lk.lengths) {
+        rows.push({
+          name: `L_${j1}_${j2}`,
+          value: len(L),
+          unit,
+          description: `Link length |${j1}${j2}|`,
+        });
+      }
+    }
+  } else {
+    // New v2.4 6-bar revolute layouts
+    const p = mechanism.params as unknown as Record<string, unknown>;
+    for (const piv of ['O2', 'O4', 'O6'] as const) {
+      const v = p[piv] as [number, number] | undefined;
+      if (v) {
+        rows.push(
+          { name: `${piv}_x`, value: len(v[0]), unit, description: `Ground pivot ${piv} X coordinate` },
+          { name: `${piv}_y`, value: len(v[1]), unit, description: `Ground pivot ${piv} Y coordinate` },
+        );
+      }
+    }
+    for (const key of ['a', 'b', 'c', 'd2', 'e', 'f'] as const) {
+      const v = p[key] as number | undefined;
+      if (typeof v === 'number') {
+        rows.push({ name: `L_${key}`, value: len(v), unit, description: `Link length ${key}` });
+      }
+    }
+    for (const ptKey of ['C', 'E', 'P'] as const) {
+      const v = p[ptKey] as [number, number] | undefined;
+      if (v) {
+        rows.push(
+          { name: `${ptKey}_u`, value: len(v[0]), unit, description: `Rigid point ${ptKey} local u` },
+          { name: `${ptKey}_v`, value: len(v[1]), unit, description: `Rigid point ${ptKey} local v` },
+        );
+      }
+    }
+    if (typeof p['theta0'] === 'number') {
+      rows.push({
+        name: 'theta0_deg',
+        value: roundParam(radToDeg(p['theta0']), 4),
+        unit: 'deg',
+        description: 'Crank phase offset',
+      });
+    }
   }
 
   if (physical?.enabled) {
@@ -207,7 +263,7 @@ export function getNamedMechanismParameters(
       { name: 'D_boss', value: len(physical.bossDiameterMm), unit, description: 'Default joint boss outer diameter' },
       { name: 'min_clearance', value: len(physical.minClearanceMm), unit, description: 'Minimum required clearance' },
     );
-    const topo = getMechanismTopology(mechanism.type);
+    const topo = getTopologyForMechanism(mechanism);
     for (const link of topo.links) {
       if (link.group === 'ground') continue;
       const lid = link.group as MovingLinkId;

@@ -21,8 +21,9 @@ import {
   findMechanismLimitAngles,
   solveFourBarPose,
   solveMechanismPose,
+  sweepMechanism,
 } from './solver.js';
-import { createSolvePlan, getMechanismTopology } from './plan.js';
+import { createSolvePlan, getTopologyForMechanism } from './plan.js';
 import { TWO_PI, degToRad, normalizeAngleRad } from './units.js';
 
 const GRASHOF_TOL = 1e-7;
@@ -342,6 +343,31 @@ export function checkMechanismFullRotation(mechanism: MechanismConfig): boolean 
     return Math.abs(d - p.a) > 1e-6 * Math.max(d, p.a);
   }
 
+  if (
+    mechanism.type === 'stephenson2A' ||
+    mechanism.type === 'stephenson2B' ||
+    mechanism.type === 'stephenson3B' ||
+    mechanism.type === 'custom'
+  ) {
+    const sw = sweepMechanism(mechanism, { numSamples: 360, mode: 'crank' });
+    for (let i = 0; i < sw.sampleCount; i++) {
+      if (sw.assembled[i] !== 1) return false;
+    }
+    return sw.sampleCount > 0;
+  }
+
+  if (
+    mechanism.type === 'watt1Ternary' ||
+    mechanism.type === 'watt2Ternary' ||
+    mechanism.type === 'stephenson1'
+  ) {
+    const sw = sweepMechanism(mechanism, { numSamples: 720, mode: 'crank' });
+    for (let i = 0; i < sw.sampleCount; i++) {
+      if (sw.assembled[i] !== 1) return false;
+    }
+    return sw.sampleCount > 0;
+  }
+
   const p = mechanism.params;
   const d = Math.hypot(p.O4[0] - p.O2[0], p.O4[1] - p.O2[1]);
   if (d <= 1e-9 || p.a <= 1e-9 || p.b <= 1e-9 || p.c <= 1e-9) {
@@ -429,7 +455,7 @@ export function analyzeMechanism(
   options: DiagnosticsOptions = {},
 ): MechanismDiagnostics {
   const plan = createSolvePlan(mechanism);
-  const topo = getMechanismTopology(mechanism.type);
+  const topo = getTopologyForMechanism(mechanism);
   const isActuator = plan.inputKind === 'actuator';
 
   // Loop 1 Grashof info where applicable
@@ -439,16 +465,23 @@ export function analyzeMechanism(
   if (
     mechanism.type === 'fourbar' ||
     mechanism.type === 'watt1' ||
+    mechanism.type === 'watt1Ternary' ||
     mechanism.type === 'watt2' ||
+    mechanism.type === 'watt2Ternary' ||
+    mechanism.type === 'stephenson1' ||
     mechanism.type === 'stephenson3' ||
     mechanism.type === 'sixbarSlider'
   ) {
     const p = mechanism.params;
     const d1 = Math.hypot(p.O4[0] - p.O2[0], p.O4[1] - p.O2[1]);
-    grashof1 = classifyGrashof(d1, p.a, p.b, p.c);
+    const crankLen =
+      mechanism.type === 'watt1Ternary' || mechanism.type === 'watt2Ternary' ? p.c : p.a;
+    const rockerLen =
+      mechanism.type === 'watt1Ternary' || mechanism.type === 'watt2Ternary' ? p.a : p.c;
+    grashof1 = classifyGrashof(d1, crankLen, p.b, rockerLen);
     grashofLoops.push({ label: 'Loop 1 (O₂–A–B–O₄)', info: grashof1 });
 
-    if (mechanism.type === 'watt2') {
+    if (mechanism.type === 'watt2' || mechanism.type === 'watt2Ternary') {
       const wp = mechanism.params;
       const d2Ground = Math.hypot(wp.O6[0] - wp.O4[0], wp.O6[1] - wp.O4[1]);
       const rO4E = Math.hypot(wp.E[0], wp.E[1]);
@@ -465,15 +498,22 @@ export function analyzeMechanism(
     grashof1 = classifyGrashof(d46, p.a, p.b, p.c);
     grashofLoops.push({ label: 'Driven 4-Bar (O₄–A–B–O₆)', info: grashof1 });
   } else {
-    // Slider-crank or inverted slider-crank: synthetic Grashof placeholder
-    const a = mechanism.params.a;
+    // Slider, triad 6-bar, or custom graph: synthetic Grashof placeholder
+    const crankLen =
+      mechanism.type === 'custom'
+        ? mechanism.params.graph.input.kind === 'rotary'
+          ? mechanism.params.graph.input.length
+          : mechanism.params.graph.input.armLength
+        : mechanism.type === 'stephenson3B'
+          ? mechanism.params.f
+          : mechanism.params.a;
     grashof1 = {
       classification: 'crank-rocker',
       d: 0,
-      s: a,
-      l: a,
-      p: a,
-      q: a,
+      s: crankLen,
+      l: crankLen,
+      p: crankLen,
+      q: crankLen,
       margin: 0,
       shortestLink: 'crank',
       crankCanRotateFully: checkMechanismFullRotation(mechanism),
@@ -752,5 +792,9 @@ export function analyzeMechanism(
       assembledFraction: N > 0 ? assembledCount / N : 0,
     },
     footprint: hasAssembled ? makeBounds(fMinX, fMaxX, fMinY, fMaxY) : null,
+    ...(sweep.maxResidualMm !== undefined ? { maxLoopResidualMm: sweep.maxResidualMm } : {}),
+    ...(sweep.singularityAngles && sweep.singularityAngles.length > 0
+      ? { singularityAngles: sweep.singularityAngles }
+      : {}),
   };
 }

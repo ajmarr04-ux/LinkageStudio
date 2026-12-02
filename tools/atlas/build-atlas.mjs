@@ -10,27 +10,61 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const ROOT = resolve(__dirname, '../..');
 
+const ALL_TYPES = [
+  'fourbar',
+  'watt1',
+  'watt1Ternary',
+  'watt2',
+  'watt2Ternary',
+  'stephenson1',
+  'stephenson2A',
+  'stephenson2B',
+  'stephenson3',
+  'stephenson3B',
+];
+
 const DEFAULT_COUNTS = {
   fourbar: 150_000,
+  watt1: 60_000,
+  watt1Ternary: 50_000,
   watt2: 100_000,
+  watt2Ternary: 50_000,
+  stephenson1: 60_000,
+  stephenson2A: 25_000,
+  stephenson2B: 25_000,
   stephenson3: 100_000,
+  stephenson3B: 25_000,
 };
 
 const SMALL_COUNTS = {
   fourbar: 15_000,
+  watt1: 3_000,
+  watt1Ternary: 2_000,
   watt2: 8_000,
+  watt2Ternary: 2_000,
+  stephenson1: 3_000,
+  stephenson2A: 1_500,
+  stephenson2B: 1_500,
   stephenson3: 8_000,
+  stephenson3B: 1_500,
 };
 
 const PARAM_COUNTS = {
   fourbar: 5,
+  watt1: 11,
+  watt1Ternary: 11,
   watt2: 11,
+  watt2Ternary: 11,
+  stephenson1: 11,
+  stephenson2A: 11,
+  stephenson2B: 11,
   stephenson3: 11,
+  stephenson3B: 11,
 };
 
 function parseArgs(argv) {
   const args = {
-    types: ['fourbar', 'watt2', 'stephenson3'],
+    types: [...ALL_TYPES],
     preset: 'full',
     countOverride: null,
     seed: 20261201,
@@ -43,8 +77,8 @@ function parseArgs(argv) {
     if (a === '--type' && argv[i + 1]) {
       const t = argv[i + 1];
       if (t === 'all') {
-        args.types = ['fourbar', 'watt2', 'stephenson3'];
-      } else if (t === 'fourbar' || t === 'watt2' || t === 'stephenson3') {
+        args.types = [...ALL_TYPES];
+      } else if (ALL_TYPES.includes(t)) {
         args.types = [t];
       } else {
         throw new Error(`Unknown --type: ${t}`);
@@ -92,7 +126,8 @@ if (!isMainThread) {
 
 async function generateOneType(mechanismType, targetCount, opts, bundleUrl, encodeMechanismAtlasBinary) {
   const t0 = performance.now();
-  const typeSeedOffset = mechanismType === 'fourbar' ? 0 : mechanismType === 'watt2' ? 10007 : 20011;
+  const typeIndex = Math.max(0, ALL_TYPES.indexOf(mechanismType));
+  const typeSeedOffset = typeIndex * 10007;
   const baseSeed = (opts.seed + typeSeedOffset) >>> 0;
 
   console.log(

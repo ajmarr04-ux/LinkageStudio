@@ -7,24 +7,67 @@ export const ATLAS_HEADER_BYTES = 16;
 export const FOURBAR_ATLAS_PARAM_COUNT = 5; // a, b, c, pu, pv
 export const WATT2_ATLAS_PARAM_COUNT = 11; // o6x, o6y, a, b, c, eu, ev, e, f, pu, pv
 export const STEPHENSON3_ATLAS_PARAM_COUNT = 11; // o6x, o6y, a, b, c, cu, cv, d2, f, pu, pv
+export const SIXBAR_ATLAS_PARAM_COUNT = 11;
 
 export function atlasParamCountForType(type: MechanismType): number {
   if (type === 'fourbar') return FOURBAR_ATLAS_PARAM_COUNT;
   if (type === 'watt2') return WATT2_ATLAS_PARAM_COUNT;
-  return STEPHENSON3_ATLAS_PARAM_COUNT;
+  if (type === 'stephenson3') return STEPHENSON3_ATLAS_PARAM_COUNT;
+  return SIXBAR_ATLAS_PARAM_COUNT;
 }
 
 export function mechanismTypeToAtlasCode(type: MechanismType): number {
-  if (type === 'fourbar') return 0;
-  if (type === 'watt2') return 1;
-  return 2;
+  switch (type) {
+    case 'fourbar':
+      return 0;
+    case 'watt2':
+      return 1;
+    case 'stephenson3':
+      return 2;
+    case 'watt1':
+      return 3;
+    case 'watt1Ternary':
+      return 4;
+    case 'watt2Ternary':
+      return 5;
+    case 'stephenson1':
+      return 6;
+    case 'stephenson2A':
+      return 7;
+    case 'stephenson2B':
+      return 8;
+    case 'stephenson3B':
+      return 9;
+    default:
+      return 2;
+  }
 }
 
 export function atlasCodeToMechanismType(code: number): MechanismType {
-  if (code === 0) return 'fourbar';
-  if (code === 1) return 'watt2';
-  if (code === 2) return 'stephenson3';
-  throw new Error(`Unsupported atlas mechanism code: ${code}`);
+  switch (code) {
+    case 0:
+      return 'fourbar';
+    case 1:
+      return 'watt2';
+    case 2:
+      return 'stephenson3';
+    case 3:
+      return 'watt1';
+    case 4:
+      return 'watt1Ternary';
+    case 5:
+      return 'watt2Ternary';
+    case 6:
+      return 'stephenson1';
+    case 7:
+      return 'stephenson2A';
+    case 8:
+      return 'stephenson2B';
+    case 9:
+      return 'stephenson3B';
+    default:
+      throw new Error(`Unsupported atlas mechanism code: ${code}`);
+  }
 }
 
 export function packTwoBranches(b1: Branch, b2: Branch): number {

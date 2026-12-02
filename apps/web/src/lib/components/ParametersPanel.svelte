@@ -20,12 +20,28 @@
 
   const branch1 = $derived.by((): 1 | -1 | null => {
     if (m.type === 'fourbar' || m.type === 'sliderCrank') return m.params.branch;
-    if (m.type === 'invertedSliderCrank') return null;
+    if (
+      m.type === 'invertedSliderCrank' ||
+      m.type === 'stephenson2A' ||
+      m.type === 'stephenson2B' ||
+      m.type === 'stephenson3B' ||
+      m.type === 'custom'
+    ) {
+      return null;
+    }
     return m.params.branches[0];
   });
 
   const branch2 = $derived.by((): 1 | -1 | null => {
-    if (m.type === 'fourbar' || m.type === 'sliderCrank' || m.type === 'invertedSliderCrank') {
+    if (
+      m.type === 'fourbar' ||
+      m.type === 'sliderCrank' ||
+      m.type === 'invertedSliderCrank' ||
+      m.type === 'stephenson2A' ||
+      m.type === 'stephenson2B' ||
+      m.type === 'stephenson3B' ||
+      m.type === 'custom'
+    ) {
       return null;
     }
     return m.params.branches[1];
@@ -37,10 +53,18 @@
       case 'actuatorFourBar':
         return 'A→B';
       case 'watt1':
+      case 'watt1Ternary':
+      case 'stephenson1':
         return 'C→F';
       case 'watt2':
+      case 'watt2Ternary':
         return 'E→F';
+      case 'stephenson2A':
+        return 'B→D';
+      case 'stephenson2B':
+        return 'A→D';
       case 'stephenson3':
+      case 'stephenson3B':
         return 'C→D';
       case 'sliderCrank':
         return 'A→S';
@@ -48,10 +72,12 @@
         return 'O₄→A';
       case 'sixbarSlider':
         return 'E→S';
+      case 'custom':
+        return 'Custom';
     }
   });
 
-  const hasO4 = $derived(m.type !== 'sliderCrank');
+  const hasO4 = $derived(m.type !== 'sliderCrank' && m.type !== 'custom');
 </script>
 
 {#snippet lockBtn(key: LockKey)}
@@ -147,6 +173,25 @@
 <div class="params-panel">
   <MechanismSchematic type={m.type} />
 
+{#if m.type === 'custom'}
+  <section class="section">
+    <div class="section-header">
+      <h2>Custom Graph: {m.params.name}</h2>
+    </div>
+    <p class="custom-meta">
+      {m.params.graph.links.length} links · {m.params.graph.joints.length} joints · trace point
+      <code>{m.params.graph.traceJoint}</code>
+    </p>
+    <button
+      type="button"
+      class="btn-primary-sm"
+      id="btn-open-builder-from-params"
+      onclick={() => (studio.customBuilderOpen = true)}
+    >
+      Edit in Custom Builder
+    </button>
+  </section>
+{:else}
   <section class="section">
     <div class="section-header">
       <h2>
@@ -164,24 +209,24 @@
     {@render lengthRow(
       'input-a',
       'Crank length a',
-      m.type === 'actuatorFourBar' ? 'Driven Link' : 'Crank',
+      m.type === 'actuatorFourBar' ? 'Driven Link' : 'Link',
       'a',
-      '(O₂A)',
+      '(a)',
       'var(--accent)',
       m.params.a,
       2,
       180,
       'a',
-      (v) => studio.updateMechanism((d) => (d.params.a = v)),
+      (v) => studio.updateMechanism((d) => { if (d.type !== 'custom') d.params.a = v; }),
     )}
 
     {#if m.type !== 'invertedSliderCrank'}
       {@render lengthRow(
         'input-b',
         'Coupler length b',
-        m.type === 'sliderCrank' ? 'Con-rod' : 'Coupler',
+        m.type === 'sliderCrank' ? 'Con-rod' : 'Link',
         'b',
-        m.type === 'sliderCrank' ? '(AS)' : '(AB)',
+        m.type === 'sliderCrank' ? '(AS)' : '(b)',
         'var(--text-secondary)',
         m.params.b,
         2,
@@ -189,7 +234,7 @@
         'b',
         (v) =>
           studio.updateMechanism((d) => {
-            if (d.type !== 'invertedSliderCrank') d.params.b = v;
+            if (d.type !== 'invertedSliderCrank' && d.type !== 'custom') d.params.b = v;
           }),
       )}
     {/if}
@@ -198,9 +243,9 @@
       {@render lengthRow(
         'input-c',
         'Rocker length c',
-        'Rocker',
+        'Link',
         'c',
-        '(O₄B)',
+        '(c)',
         '#0f766e',
         m.params.c,
         2,
@@ -208,7 +253,7 @@
         'c',
         (v) =>
           studio.updateMechanism((d) => {
-            if (d.type !== 'sliderCrank' && d.type !== 'invertedSliderCrank') d.params.c = v;
+            if (d.type !== 'sliderCrank' && d.type !== 'invertedSliderCrank' && d.type !== 'custom') d.params.c = v;
           }),
       )}
     {/if}
@@ -423,7 +468,7 @@
           valueMm={m.params.P[0]}
           unit={studio.unit}
           disabled={studio.locks.P}
-          onCommit={(v) => studio.updateMechanism((d) => (d.params.P[0] = v))}
+          onCommit={(v) => studio.updateMechanism((d) => { if (d.type !== 'custom') d.params.P[0] = v; })}
         />
       </div>
       <input
@@ -435,7 +480,7 @@
         value={m.params.P[0]}
         onpointerdown={() => studio.beginTransaction()}
         onpointerup={() => studio.commitTransaction()}
-        oninput={(e) => studio.updateMechanism((d) => (d.params.P[0] = Number((e.currentTarget as HTMLInputElement).value)))}
+        oninput={(e) => studio.updateMechanism((d) => { if (d.type !== 'custom') d.params.P[0] = Number((e.currentTarget as HTMLInputElement).value); })}
         aria-label="Trace point u slider"
       />
     </div>
@@ -449,7 +494,7 @@
           valueMm={m.params.P[1]}
           unit={studio.unit}
           disabled={studio.locks.P}
-          onCommit={(v) => studio.updateMechanism((d) => (d.params.P[1] = v))}
+          onCommit={(v) => studio.updateMechanism((d) => { if (d.type !== 'custom') d.params.P[1] = v; })}
         />
       </div>
       <input
@@ -461,7 +506,7 @@
         value={m.params.P[1]}
         onpointerdown={() => studio.beginTransaction()}
         onpointerup={() => studio.commitTransaction()}
-        oninput={(e) => studio.updateMechanism((d) => (d.params.P[1] = Number((e.currentTarget as HTMLInputElement).value)))}
+        oninput={(e) => studio.updateMechanism((d) => { if (d.type !== 'custom') d.params.P[1] = Number((e.currentTarget as HTMLInputElement).value); })}
         aria-label="Trace point v slider"
       />
     </div>
@@ -472,31 +517,32 @@
     {@render pivotRow(
       'O₂', '(x, y)', 'input-o2x', 'input-o2y', 'Ground pivot O2 x', 'Ground pivot O2 y',
       m.params.O2[0], m.params.O2[1], 'O2',
-      (v) => studio.updateMechanism((d) => (d.params.O2[0] = v)),
-      (v) => studio.updateMechanism((d) => (d.params.O2[1] = v)),
+      (v) => studio.updateMechanism((d) => { if (d.type !== 'custom') d.params.O2[0] = v; }),
+      (v) => studio.updateMechanism((d) => { if (d.type !== 'custom') d.params.O2[1] = v; }),
     )}
     {#if m.type !== 'sliderCrank'}
       {@render pivotRow(
         'O₄', '(x, y)', 'input-o4x', 'input-o4y', 'Ground pivot O4 x', 'Ground pivot O4 y',
         m.params.O4[0], m.params.O4[1], 'O4',
-        (v) => studio.updateMechanism((d) => { if (d.type !== 'sliderCrank') d.params.O4[0] = v; }),
-        (v) => studio.updateMechanism((d) => { if (d.type !== 'sliderCrank') d.params.O4[1] = v; }),
+        (v) => studio.updateMechanism((d) => { if (d.type !== 'sliderCrank' && d.type !== 'custom') d.params.O4[0] = v; }),
+        (v) => studio.updateMechanism((d) => { if (d.type !== 'sliderCrank' && d.type !== 'custom') d.params.O4[1] = v; }),
       )}
     {/if}
-    {#if m.type === 'watt2' || m.type === 'stephenson3' || m.type === 'actuatorFourBar'}
+    {#if m.type === 'watt2' || m.type === 'watt2Ternary' || m.type === 'stephenson3' || m.type === 'stephenson3B' || m.type === 'actuatorFourBar'}
       {@render pivotRow(
         'O₆', m.type === 'actuatorFourBar' ? '(Actuator Base)' : '(x, y)',
         'input-o6x', 'input-o6y', 'Ground pivot O6 x', 'Ground pivot O6 y',
         m.params.O6[0], m.params.O6[1], 'O6',
         (v) => studio.updateMechanism((d) => {
-          if (d.type === 'watt2' || d.type === 'stephenson3' || d.type === 'actuatorFourBar') d.params.O6[0] = v;
+          if (d.type === 'watt2' || d.type === 'watt2Ternary' || d.type === 'stephenson3' || d.type === 'stephenson3B' || d.type === 'actuatorFourBar') d.params.O6[0] = v;
         }),
         (v) => studio.updateMechanism((d) => {
-          if (d.type === 'watt2' || d.type === 'stephenson3' || d.type === 'actuatorFourBar') d.params.O6[1] = v;
+          if (d.type === 'watt2' || d.type === 'watt2Ternary' || d.type === 'stephenson3' || d.type === 'stephenson3B' || d.type === 'actuatorFourBar') d.params.O6[1] = v;
         }),
       )}
     {/if}
   </section>
+{/if}
 
   <section class="section">
     <div class="section-header"><h2>Assembly &amp; Display</h2></div>

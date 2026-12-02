@@ -113,22 +113,51 @@
         value={studio.mechanism.type}
         onchange={handleMechanismChange}
       >
-        <optgroup label="4-Bar & 6-Bar (Revolute)">
+        <optgroup label="4-Bar & Watt 6-Bar (Revolute)">
           <option value="fourbar">4-Bar</option>
-          <option value="watt1">Watt I (6-Bar)</option>
-          <option value="watt2">Watt II (6-Bar)</option>
-          <option value="stephenson3">Stephenson III (6-Bar)</option>
+          <option value="watt1">Watt I · Binary Input (6-Bar)</option>
+          <option value="watt1Ternary">Watt I · Ternary Input (6-Bar)</option>
+          <option value="watt2">Watt II · Binary Input (6-Bar)</option>
+          <option value="watt2Ternary">Watt II · Ternary Input (6-Bar)</option>
         </optgroup>
-        <optgroup label="Slider (Prismatic)">
+        <optgroup label="Stephenson 6-Bar (Revolute)">
+          <option value="stephenson1">Stephenson I · Ternary Input</option>
+          <option value="stephenson2A">Stephenson II · Ternary (Triad)</option>
+          <option value="stephenson2B">Stephenson II · Binary (Triad)</option>
+          <option value="stephenson3">Stephenson III · 4-Bar Crank</option>
+          <option value="stephenson3B">Stephenson III · Path (Triad)</option>
+        </optgroup>
+        <optgroup label="Slider & Linear Actuator">
           <option value="sliderCrank">Slider-Crank</option>
           <option value="invertedSliderCrank">Inverted Slider (Whitworth)</option>
           <option value="sixbarSlider">6-Bar Slider</option>
-        </optgroup>
-        <optgroup label="Linear Actuator">
           <option value="actuatorFourBar">Cylinder-Driven 4-Bar</option>
+        </optgroup>
+        <optgroup label="Custom">
+          <option value="custom">Custom Graph</option>
         </optgroup>
       </select>
     </label>
+
+    <button
+      type="button"
+      id="btn-catalogue"
+      class="btn-top"
+      title="Browse all 6-bar inversions, schematics, and solve classes"
+      onclick={() => (studio.catalogueOpen = true)}
+    >
+      Catalogue
+    </button>
+
+    <button
+      type="button"
+      id="btn-custom-builder"
+      class="btn-top"
+      title="Build a custom 1-DOF planar linkage (up to 8 links)"
+      onclick={() => (studio.customBuilderOpen = true)}
+    >
+      Builder
+    </button>
 
     <label class="control-inline">
       <span class="label">Preset</span>

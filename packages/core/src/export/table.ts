@@ -12,12 +12,19 @@ function fmtLen(mm: number, unit: Unit): string {
 const TYPE_LABELS: Record<MechanismConfig['type'], string> = {
   fourbar: '4-Bar',
   watt1: 'Watt I (6-Bar)',
+  watt1Ternary: 'Watt I · Ternary Input (6-Bar)',
   watt2: 'Watt II (6-Bar)',
+  watt2Ternary: 'Watt II · Ternary Input (6-Bar)',
+  stephenson1: 'Stephenson I · Ternary Input (6-Bar)',
+  stephenson2A: 'Stephenson II · Ternary Input (6-Bar Triad)',
+  stephenson2B: 'Stephenson II · Binary Input (6-Bar Triad)',
   stephenson3: 'Stephenson III (6-Bar)',
+  stephenson3B: 'Stephenson III · Path Input (6-Bar Triad)',
   sliderCrank: 'Slider-Crank',
   invertedSliderCrank: 'Inverted Slider-Crank (Whitworth)',
   sixbarSlider: '6-Bar Slider',
   actuatorFourBar: 'Actuator-Driven 4-Bar',
+  custom: 'Custom Graph Mechanism',
 };
 
 /**

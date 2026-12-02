@@ -9,7 +9,7 @@
     exportAnalysisCSV,
     forceToDisplay,
     forceUnitLabel,
-    getMechanismTopology,
+    getTopologyForMechanism,
     getMovingLinksForMechanism,
     massToDisplay,
     massUnitLabel,
@@ -29,7 +29,7 @@
   import { studio } from '../state/studio.svelte.js';
   import { downloadTextFile } from '../io/download.js';
 
-  const topo = $derived(getMechanismTopology(studio.mechanism.type));
+  const topo = $derived(getTopologyForMechanism(studio.mechanism));
   const movingLinks = $derived(getMovingLinksForMechanism(studio.mechanism.type));
   const summary = $derived(studio.kinetics.summary);
 

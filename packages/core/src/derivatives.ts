@@ -1,4 +1,5 @@
-import { createSolvePlan, getMechanismTopology } from './plan.js';
+import { createSolvePlan, getTopologyForMechanism } from './plan.js';
+import { solveNewtonGroupDerivatives } from './newton.js';
 import { solveMechanismPose } from './solver.js';
 import type {
   JointDerivative,
@@ -78,7 +79,7 @@ export function solvePoseDerivatives(
 ): PoseDerivatives {
   const pose = poseInput ?? solveMechanismPose(mechanism, theta);
   const plan = createSolvePlan(mechanism);
-  const topo = getMechanismTopology(mechanism.type);
+  const topo = getTopologyForMechanism(mechanism);
 
   const joints: Record<string, JointDerivative> = {};
   const links: Partial<Record<MovingLinkId, LinkDerivative>> = {};
@@ -102,6 +103,23 @@ export function solvePoseDerivatives(
   let singular = false;
 
   for (const step of plan.steps) {
+    if (step.kind === 'newton') {
+      if (singular) {
+        for (const id of step.unknownJoints) joints[id] = { vel: [NaN, NaN], acc: [NaN, NaN] };
+        for (const s of step.substitutedRigidPoints) joints[s.id] = { vel: [NaN, NaN], acc: [NaN, NaN] };
+        continue;
+      }
+      const nd = solveNewtonGroupDerivatives(step, pose.joints, joints, SINGULARITY_REL_TOL);
+      if (nd.singular) {
+        singular = true;
+        for (const id of step.unknownJoints) joints[id] = { vel: [NaN, NaN], acc: [NaN, NaN] };
+        for (const s of step.substitutedRigidPoints) joints[s.id] = { vel: [NaN, NaN], acc: [NaN, NaN] };
+        continue;
+      }
+      Object.assign(joints, nd.derivs);
+      continue;
+    }
+
     if (singular) {
       joints[step.out] = { vel: [NaN, NaN], acc: [NaN, NaN] };
       continue;
@@ -402,7 +420,7 @@ export function sweepKinematics(
   sweep: MechanismSweepResult,
 ): KinematicsSweepResult {
   const plan: SolvePlan = createSolvePlan(mechanism);
-  const topo = getMechanismTopology(mechanism.type);
+  const topo = getTopologyForMechanism(mechanism);
   const n = sweep.sampleCount;
   const assembled = sweep.assembled;
   const singular = new Uint8Array(n);
@@ -447,6 +465,60 @@ export function sweepKinematics(
   const qAccBuf: Vec2 = [0, 0];
 
   for (const step of plan.steps) {
+    if (step.kind === 'newton') {
+      const groupIds = [
+        ...step.unknownJoints,
+        ...step.substitutedRigidPoints.map((s) => s.id),
+      ];
+      for (let i = 0; i < n; i++) {
+        if (assembled[i] !== 1 || singular[i] === 1) {
+          for (const gid of groupIds) {
+            vxMap.get(gid)![i] = NaN;
+            vyMap.get(gid)![i] = NaN;
+            axMap.get(gid)![i] = NaN;
+            ayMap.get(gid)![i] = NaN;
+          }
+          continue;
+        }
+        const poseJ: Record<string, Vec2> = {};
+        const knownD: Record<string, JointDerivative> = {};
+        for (const [gid, gpt] of groundPos.entries()) {
+          poseJ[gid] = gpt;
+          knownD[gid] = { vel: [0, 0], acc: [0, 0] };
+        }
+        for (const mid of topo.movingJoints) {
+          const pxArr = posX.get(mid);
+          const pyArr = posY.get(mid);
+          if (pxArr && pyArr) {
+            poseJ[mid] = [pxArr[i]!, pyArr[i]!];
+          }
+          knownD[mid] = {
+            vel: [vxMap.get(mid)![i]!, vyMap.get(mid)![i]!],
+            acc: [axMap.get(mid)![i]!, ayMap.get(mid)![i]!],
+          };
+        }
+        const nd = solveNewtonGroupDerivatives(step, poseJ, knownD, SINGULARITY_REL_TOL);
+        if (nd.singular) {
+          singular[i] = 1;
+          for (const gid of groupIds) {
+            vxMap.get(gid)![i] = NaN;
+            vyMap.get(gid)![i] = NaN;
+            axMap.get(gid)![i] = NaN;
+            ayMap.get(gid)![i] = NaN;
+          }
+          continue;
+        }
+        for (const gid of groupIds) {
+          const d = nd.derivs[gid]!;
+          vxMap.get(gid)![i] = d.vel[0];
+          vyMap.get(gid)![i] = d.vel[1];
+          axMap.get(gid)![i] = d.acc[0];
+          ayMap.get(gid)![i] = d.acc[1];
+        }
+      }
+      continue;
+    }
+
     const outPx = posX.get(step.out)!;
     const outPy = posY.get(step.out)!;
     const outVx = vxMap.get(step.out)!;

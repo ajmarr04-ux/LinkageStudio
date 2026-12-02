@@ -242,7 +242,7 @@ export function finalizeCandidate(
   evaluator.evaluate(mechanismToVector(mech), branchesOfMechanism(mech), finalFit);
 
   // Store recovered/locked theta0 on rotary mechanism params
-  if (mech.type !== 'actuatorFourBar') {
+  if (mech.type !== 'actuatorFourBar' && mech.type !== 'custom') {
     mech.params.theta0 = finalFit.theta0Rad;
   }
 

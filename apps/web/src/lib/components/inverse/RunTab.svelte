@@ -1,15 +1,34 @@
 <script lang="ts">
+  import type { MechanismType } from '@linkage-studio/core';
+  import { estimateSynthesisDurationMs, isIterativeMechanismType } from '@linkage-studio/synth';
   import { inverse } from '../../state/inverse.svelte.js';
   import { studio } from '../../state/studio.svelte.js';
 
   const canRun = $derived(inverse.canRunSynthesis);
   const canRefine = $derived(canRun);
 
-  const mechOptions: Array<{ id: 'fourbar' | 'watt2' | 'stephenson3'; label: string }> = [
+  const mechOptions: Array<{ id: MechanismType; label: string; iterative?: boolean }> = [
     { id: 'fourbar', label: '4-Bar Linkage' },
-    { id: 'watt2', label: 'Watt II (6-Bar)' },
-    { id: 'stephenson3', label: 'Stephenson III (6-Bar)' },
+    { id: 'watt1', label: 'Watt I · Binary (6-Bar)' },
+    { id: 'watt1Ternary', label: 'Watt I · Ternary (6-Bar)' },
+    { id: 'watt2', label: 'Watt II · Binary (6-Bar)' },
+    { id: 'watt2Ternary', label: 'Watt II · Ternary (6-Bar)' },
+    { id: 'stephenson1', label: 'Stephenson I (6-Bar)' },
+    { id: 'stephenson2A', label: 'Stephenson II · Ternary (Triad)', iterative: true },
+    { id: 'stephenson2B', label: 'Stephenson II · Binary (Triad)', iterative: true },
+    { id: 'stephenson3', label: 'Stephenson III · Crank (6-Bar)' },
+    { id: 'stephenson3B', label: 'Stephenson III · Path (Triad)', iterative: true },
   ];
+
+  const hasIterativeSelected = $derived(
+    inverse.selectedMechanismTypes.some((t) => isIterativeMechanismType(t)),
+  );
+
+  function fmtEstimate(preset: 'quick' | 'normal' | 'thorough'): string {
+    const ms = estimateSynthesisDurationMs(inverse.selectedMechanismTypes, preset);
+    const sec = Math.round(ms / 1000);
+    return sec >= 60 ? `~${Math.round(sec / 60)} min` : `~${sec} s`;
+  }
 
   // Build SVG sparkline path for best-error history
   const chartPath = $derived.by(() => {
@@ -83,7 +102,7 @@
         }}
       >
         <strong>Quick</strong>
-        <span>~5 s</span>
+        <span>{fmtEstimate('quick')}</span>
       </button>
       <button
         type="button"
@@ -96,7 +115,7 @@
         }}
       >
         <strong>Normal</strong>
-        <span>~30 s</span>
+        <span>{fmtEstimate('normal')}</span>
       </button>
       <button
         type="button"
@@ -109,9 +128,14 @@
         }}
       >
         <strong>Thorough</strong>
-        <span>~2 min</span>
+        <span>{fmtEstimate('thorough')}</span>
       </button>
     </div>
+    {#if hasIterativeSelected}
+      <p style="margin:6px 0 0; font-size:11px; color:var(--text-muted);" id="iterative-eta-note">
+        Iterative Newton-triad types take ~5× longer per evaluation; effort budgets scale automatically.
+      </p>
+    {/if}
 
     <div class="row-grid">
       <label class="field-col">

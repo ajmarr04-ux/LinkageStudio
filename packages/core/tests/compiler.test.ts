@@ -25,7 +25,11 @@ describe('Plan Compiler & Grübler mobility validation', () => {
       expect(mob.dof).toBe(1);
 
       const plan = compileSolvePlan(graph, preset.mechanism.type);
-      expect(plan.solveClass).toBe('closed-form');
+      const isTriad =
+        preset.mechanism.type === 'stephenson2A' ||
+        preset.mechanism.type === 'stephenson2B' ||
+        preset.mechanism.type === 'stephenson3B';
+      expect(plan.solveClass).toBe(isTriad ? 'iterative' : 'closed-form');
       expect(plan.steps.length).toBeGreaterThanOrEqual(2);
     }
   });

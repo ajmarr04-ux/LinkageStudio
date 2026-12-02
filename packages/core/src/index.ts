@@ -16,3 +16,4 @@ export * from './atlasFormat.js';
 export * from './derivatives.js';
 export * from './kinetics.js';
 export * from './physical.js';
+export * from './newton.js';

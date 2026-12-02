@@ -32,11 +32,15 @@ export function dimForMechanismType(type: MechanismType): number {
     case 'fourbar':
       return FOURBAR_DIM;
     case 'watt1':
-      return WATT1_DIM;
+    case 'watt1Ternary':
     case 'watt2':
-      return WATT2_DIM;
+    case 'watt2Ternary':
+    case 'stephenson1':
+    case 'stephenson2A':
+    case 'stephenson2B':
     case 'stephenson3':
-      return STEPHENSON3_DIM;
+    case 'stephenson3B':
+      return WATT1_DIM;
     case 'sliderCrank':
       return SLIDER_CRANK_DIM;
     case 'invertedSliderCrank':
@@ -45,6 +49,8 @@ export function dimForMechanismType(type: MechanismType): number {
       return SIXBAR_SLIDER_DIM;
     case 'actuatorFourBar':
       return ACTUATOR_FOURBAR_DIM;
+    case 'custom':
+      return FOURBAR_DIM;
   }
 }
 
@@ -53,9 +59,16 @@ export function branchCountForMechanismType(type: MechanismType): number {
     case 'fourbar':
     case 'sliderCrank':
     case 'invertedSliderCrank':
+    case 'stephenson2A':
+    case 'stephenson2B':
+    case 'stephenson3B':
+    case 'custom':
       return 1;
     case 'watt1':
+    case 'watt1Ternary':
     case 'watt2':
+    case 'watt2Ternary':
+    case 'stephenson1':
     case 'stephenson3':
     case 'sixbarSlider':
     case 'actuatorFourBar':
@@ -382,11 +395,50 @@ export function mechanismToVector(mech: MechanismConfig, out?: Float64Array): Fl
     case 'fourbar':
       return fourBarToVector(mech.params, out);
     case 'watt1':
+    case 'watt1Ternary':
+    case 'stephenson1':
       return watt1ToVector(mech.params, out);
     case 'watt2':
+    case 'watt2Ternary':
       return watt2ToVector(mech.params, out);
     case 'stephenson3':
       return stephenson3ToVector(mech.params, out);
+    case 'stephenson3B': {
+      const p = mech.params;
+      const v = out ?? new Float64Array(STEPHENSON3_DIM);
+      v[0] = p.O2[0]; v[1] = p.O2[1];
+      v[2] = p.O4[0]; v[3] = p.O4[1];
+      v[4] = p.O6[0]; v[5] = p.O6[1];
+      v[6] = p.a; v[7] = p.b; v[8] = p.c;
+      v[9] = p.C[0]; v[10] = p.C[1];
+      v[11] = p.d2; v[12] = p.f;
+      v[13] = p.P[0]; v[14] = p.P[1];
+      return v;
+    }
+    case 'stephenson2A': {
+      const p = mech.params;
+      const v = out ?? new Float64Array(WATT1_DIM);
+      v[0] = p.O2[0]; v[1] = p.O2[1];
+      v[2] = p.O4[0]; v[3] = p.O4[1];
+      v[4] = p.a; v[5] = p.b; v[6] = p.c;
+      v[7] = p.C[0]; v[8] = p.C[1];
+      v[9] = p.E[0]; v[10] = p.E[1];
+      v[11] = p.d2; v[12] = p.f;
+      v[13] = p.P[0]; v[14] = p.P[1];
+      return v;
+    }
+    case 'stephenson2B': {
+      const p = mech.params;
+      const v = out ?? new Float64Array(WATT1_DIM);
+      v[0] = p.O2[0]; v[1] = p.O2[1];
+      v[2] = p.O4[0]; v[3] = p.O4[1];
+      v[4] = p.a; v[5] = p.b; v[6] = p.d2;
+      v[7] = p.C[0]; v[8] = p.C[1];
+      v[9] = p.E[0]; v[10] = p.E[1];
+      v[11] = p.c; v[12] = p.e;
+      v[13] = p.P[0]; v[14] = p.P[1];
+      return v;
+    }
     case 'sliderCrank':
       return sliderCrankToVector(mech.params, out);
     case 'invertedSliderCrank':
@@ -395,6 +447,8 @@ export function mechanismToVector(mech: MechanismConfig, out?: Float64Array): Fl
       return sixbarSliderToVector(mech.params, out);
     case 'actuatorFourBar':
       return actuatorFourBarToVector(mech.params, out);
+    case 'custom':
+      return out ?? new Float64Array(FOURBAR_DIM);
   }
 }
 
@@ -409,10 +463,67 @@ export function vectorToMechanism(
       return { type: 'fourbar', params: vectorToFourBar(v, branches[0] ?? 1, theta0) };
     case 'watt1':
       return { type: 'watt1', params: vectorToWatt1(v, branches, theta0) };
+    case 'watt1Ternary':
+      return { type: 'watt1Ternary', params: vectorToWatt1(v, branches, theta0) };
     case 'watt2':
       return { type: 'watt2', params: vectorToWatt2(v, branches, theta0) };
+    case 'watt2Ternary':
+      return { type: 'watt2Ternary', params: vectorToWatt2(v, branches, theta0) };
+    case 'stephenson1':
+      return { type: 'stephenson1', params: vectorToWatt1(v, branches, theta0) };
+    case 'stephenson2A':
+      return {
+        type: 'stephenson2A',
+        params: {
+          O2: [v[0]!, v[1]!],
+          O4: [v[2]!, v[3]!],
+          a: v[4]!,
+          b: v[5]!,
+          c: v[6]!,
+          C: [v[7]!, v[8]!],
+          E: [v[9]!, v[10]!],
+          d2: v[11]!,
+          f: v[12]!,
+          P: [v[13]!, v[14]!],
+          theta0,
+        },
+      };
+    case 'stephenson2B':
+      return {
+        type: 'stephenson2B',
+        params: {
+          O2: [v[0]!, v[1]!],
+          O4: [v[2]!, v[3]!],
+          a: v[4]!,
+          b: v[5]!,
+          d2: v[6]!,
+          C: [v[7]!, v[8]!],
+          E: [v[9]!, v[10]!],
+          c: v[11]!,
+          e: v[12]!,
+          P: [v[13]!, v[14]!],
+          theta0,
+        },
+      };
     case 'stephenson3':
       return { type: 'stephenson3', params: vectorToStephenson3(v, branches, theta0) };
+    case 'stephenson3B':
+      return {
+        type: 'stephenson3B',
+        params: {
+          O2: [v[0]!, v[1]!],
+          O4: [v[2]!, v[3]!],
+          O6: [v[4]!, v[5]!],
+          a: v[6]!,
+          b: v[7]!,
+          c: v[8]!,
+          C: [v[9]!, v[10]!],
+          d2: v[11]!,
+          f: v[12]!,
+          P: [v[13]!, v[14]!],
+          theta0,
+        },
+      };
     case 'sliderCrank':
       return { type: 'sliderCrank', params: vectorToSliderCrank(v, branches[0] ?? 1, theta0) };
     case 'invertedSliderCrank':
@@ -421,6 +532,8 @@ export function vectorToMechanism(
       return { type: 'sixbarSlider', params: vectorToSixbarSlider(v, branches, theta0) };
     case 'actuatorFourBar':
       return { type: 'actuatorFourBar', params: vectorToActuatorFourBar(v, branches) };
+    case 'custom':
+      return { type: 'fourbar', params: vectorToFourBar(v, branches[0] ?? 1, theta0) };
   }
 }
 
@@ -430,9 +543,17 @@ export function branchesOfMechanism(mech: MechanismConfig): Branch[] {
     case 'sliderCrank':
       return [mech.params.branch];
     case 'invertedSliderCrank':
+    case 'stephenson2A':
+    case 'stephenson2B':
+    case 'stephenson3B':
       return [1];
+    case 'custom':
+      return mech.params.graph.branches.length > 0 ? [...mech.params.graph.branches] : [1];
     case 'watt1':
+    case 'watt1Ternary':
     case 'watt2':
+    case 'watt2Ternary':
+    case 'stephenson1':
     case 'stephenson3':
     case 'sixbarSlider':
     case 'actuatorFourBar':
@@ -586,7 +707,13 @@ export function deriveSearchBoundsForMechanism(
     return { min, max };
   }
 
-  if (mechanismType === 'watt1') {
+  if (
+    mechanismType === 'watt1' ||
+    mechanismType === 'watt1Ternary' ||
+    mechanismType === 'stephenson1' ||
+    mechanismType === 'stephenson2A' ||
+    mechanismType === 'stephenson2B'
+  ) {
     applyPivotBound(min, max, 0, 1, pMinX, pMaxX, pMinY, pMaxY, pc.O2);
     applyPivotBound(min, max, 2, 3, pMinX, pMaxX, pMinY, pMaxY, pc.O4);
     min[4] = lMin;

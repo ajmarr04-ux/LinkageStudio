@@ -519,6 +519,149 @@ export function serializeSession(
       };
       break;
     }
+    case 'watt1Ternary': {
+      const p = mechanism.params;
+      sessionMech = {
+        type: 'watt1Ternary',
+        params: {
+          O2: [p.O2[0], p.O2[1]],
+          O4: [p.O4[0], p.O4[1]],
+          a: p.a,
+          b: p.b,
+          c: p.c,
+          C: [p.C[0], p.C[1]],
+          E: [p.E[0], p.E[1]],
+          e: p.e,
+          f: p.f,
+          P: [p.P[0], p.P[1]],
+        },
+        branches: [p.branches[0], p.branches[1]],
+        theta0: p.theta0,
+      };
+      break;
+    }
+    case 'watt2Ternary': {
+      const p = mechanism.params;
+      sessionMech = {
+        type: 'watt2Ternary',
+        params: {
+          O2: [p.O2[0], p.O2[1]],
+          O4: [p.O4[0], p.O4[1]],
+          O6: [p.O6[0], p.O6[1]],
+          a: p.a,
+          b: p.b,
+          c: p.c,
+          E: [p.E[0], p.E[1]],
+          e: p.e,
+          f: p.f,
+          P: [p.P[0], p.P[1]],
+        },
+        branches: [p.branches[0], p.branches[1]],
+        theta0: p.theta0,
+      };
+      break;
+    }
+    case 'stephenson1': {
+      const p = mechanism.params;
+      sessionMech = {
+        type: 'stephenson1',
+        params: {
+          O2: [p.O2[0], p.O2[1]],
+          O4: [p.O4[0], p.O4[1]],
+          a: p.a,
+          b: p.b,
+          c: p.c,
+          C: [p.C[0], p.C[1]],
+          E: [p.E[0], p.E[1]],
+          e: p.e,
+          f: p.f,
+          P: [p.P[0], p.P[1]],
+        },
+        branches: [p.branches[0], p.branches[1]],
+        theta0: p.theta0,
+      };
+      break;
+    }
+    case 'stephenson2A': {
+      const p = mechanism.params;
+      sessionMech = {
+        type: 'stephenson2A',
+        params: {
+          O2: [p.O2[0], p.O2[1]],
+          O4: [p.O4[0], p.O4[1]],
+          a: p.a,
+          C: [p.C[0], p.C[1]],
+          b: p.b,
+          c: p.c,
+          d2: p.d2,
+          E: [p.E[0], p.E[1]],
+          f: p.f,
+          P: [p.P[0], p.P[1]],
+          ...(p.assemblySeed ? { assemblySeed: p.assemblySeed } : {}),
+        },
+        branches: [],
+        theta0: p.theta0,
+      };
+      break;
+    }
+    case 'stephenson2B': {
+      const p = mechanism.params;
+      sessionMech = {
+        type: 'stephenson2B',
+        params: {
+          O2: [p.O2[0], p.O2[1]],
+          O4: [p.O4[0], p.O4[1]],
+          a: p.a,
+          b: p.b,
+          C: [p.C[0], p.C[1]],
+          d2: p.d2,
+          E: [p.E[0], p.E[1]],
+          c: p.c,
+          e: p.e,
+          P: [p.P[0], p.P[1]],
+          ...(p.assemblySeed ? { assemblySeed: p.assemblySeed } : {}),
+        },
+        branches: [],
+        theta0: p.theta0,
+      };
+      break;
+    }
+    case 'stephenson3B': {
+      const p = mechanism.params;
+      sessionMech = {
+        type: 'stephenson3B',
+        params: {
+          O2: [p.O2[0], p.O2[1]],
+          O4: [p.O4[0], p.O4[1]],
+          O6: [p.O6[0], p.O6[1]],
+          a: p.a,
+          b: p.b,
+          c: p.c,
+          C: [p.C[0], p.C[1]],
+          d2: p.d2,
+          f: p.f,
+          P: [p.P[0], p.P[1]],
+          ...(p.assemblySeed ? { assemblySeed: p.assemblySeed } : {}),
+        },
+        branches: [],
+        theta0: p.theta0,
+      };
+      break;
+    }
+    case 'custom': {
+      const p = mechanism.params;
+      sessionMech = {
+        type: 'custom',
+        params: {
+          name: p.name,
+          graph: structuredClone(p.graph),
+          ...(p.assemblySeed ? { assemblySeed: p.assemblySeed } : {}),
+        },
+        branches: [...p.graph.branches],
+        theta0: p.graph.input.kind === 'rotary' ? p.graph.input.theta0 : 0,
+      };
+      break;
+    }
   }
 
   return {
@@ -1202,6 +1345,177 @@ export function parseSession(raw: unknown): SessionDocument {
       branches: [b0, b1],
       theta0: 0,
     };
+  } else if (type === 'watt1Ternary') {
+    const b0 = parseBranch(branchesRaw[0], 'branches[0]');
+    const b1 = parseBranch(branchesRaw[1], 'branches[1]');
+    sessionMech = {
+      type: 'watt1Ternary',
+      params: {
+        O2: parseVec2(pr['O2'], 'O2'),
+        O4: parseVec2(pr['O4'], 'O4'),
+        a: parsePositive(pr['a'], 'a'),
+        b: parsePositive(pr['b'], 'b'),
+        c: parsePositive(pr['c'], 'c'),
+        C: parseVec2(pr['C'], 'C'),
+        E: parseVec2(pr['E'], 'E'),
+        e: parsePositive(pr['e'], 'e'),
+        f: parsePositive(pr['f'], 'f'),
+        P: parseVec2(pr['P'], 'P'),
+      },
+      branches: [b0, b1],
+      theta0,
+    };
+  } else if (type === 'watt2Ternary') {
+    const b0 = parseBranch(branchesRaw[0], 'branches[0]');
+    const b1 = parseBranch(branchesRaw[1], 'branches[1]');
+    sessionMech = {
+      type: 'watt2Ternary',
+      params: {
+        O2: parseVec2(pr['O2'], 'O2'),
+        O4: parseVec2(pr['O4'], 'O4'),
+        O6: parseVec2(pr['O6'], 'O6'),
+        a: parsePositive(pr['a'], 'a'),
+        b: parsePositive(pr['b'], 'b'),
+        c: parsePositive(pr['c'], 'c'),
+        E: parseVec2(pr['E'], 'E'),
+        e: parsePositive(pr['e'], 'e'),
+        f: parsePositive(pr['f'], 'f'),
+        P: parseVec2(pr['P'], 'P'),
+      },
+      branches: [b0, b1],
+      theta0,
+    };
+  } else if (type === 'stephenson1') {
+    const b0 = parseBranch(branchesRaw[0], 'branches[0]');
+    const b1 = parseBranch(branchesRaw[1], 'branches[1]');
+    sessionMech = {
+      type: 'stephenson1',
+      params: {
+        O2: parseVec2(pr['O2'], 'O2'),
+        O4: parseVec2(pr['O4'], 'O4'),
+        a: parsePositive(pr['a'], 'a'),
+        b: parsePositive(pr['b'], 'b'),
+        c: parsePositive(pr['c'], 'c'),
+        C: parseVec2(pr['C'], 'C'),
+        E: parseVec2(pr['E'], 'E'),
+        e: parsePositive(pr['e'], 'e'),
+        f: parsePositive(pr['f'], 'f'),
+        P: parseVec2(pr['P'], 'P'),
+      },
+      branches: [b0, b1],
+      theta0,
+    };
+  } else if (type === 'stephenson2A') {
+    const seedRaw = pr['assemblySeed'];
+    const assemblySeed: Record<string, Vec2> | undefined =
+      seedRaw && typeof seedRaw === 'object'
+        ? Object.fromEntries(
+            Object.entries(seedRaw as Record<string, unknown>).map(([k, v]) => [
+              k,
+              parseVec2(v, `assemblySeed.${k}`),
+            ]),
+          )
+        : undefined;
+    sessionMech = {
+      type: 'stephenson2A',
+      params: {
+        O2: parseVec2(pr['O2'], 'O2'),
+        O4: parseVec2(pr['O4'], 'O4'),
+        a: parsePositive(pr['a'], 'a'),
+        C: parseVec2(pr['C'], 'C'),
+        b: parsePositive(pr['b'], 'b'),
+        c: parsePositive(pr['c'], 'c'),
+        d2: parsePositive(pr['d2'], 'd2'),
+        E: parseVec2(pr['E'], 'E'),
+        f: parsePositive(pr['f'], 'f'),
+        P: parseVec2(pr['P'], 'P'),
+        ...(assemblySeed ? { assemblySeed } : {}),
+      },
+      branches: [],
+      theta0,
+    };
+  } else if (type === 'stephenson2B') {
+    const seedRaw = pr['assemblySeed'];
+    const assemblySeed: Record<string, Vec2> | undefined =
+      seedRaw && typeof seedRaw === 'object'
+        ? Object.fromEntries(
+            Object.entries(seedRaw as Record<string, unknown>).map(([k, v]) => [
+              k,
+              parseVec2(v, `assemblySeed.${k}`),
+            ]),
+          )
+        : undefined;
+    sessionMech = {
+      type: 'stephenson2B',
+      params: {
+        O2: parseVec2(pr['O2'], 'O2'),
+        O4: parseVec2(pr['O4'], 'O4'),
+        a: parsePositive(pr['a'], 'a'),
+        b: parsePositive(pr['b'], 'b'),
+        C: parseVec2(pr['C'], 'C'),
+        d2: parsePositive(pr['d2'], 'd2'),
+        E: parseVec2(pr['E'], 'E'),
+        c: parsePositive(pr['c'], 'c'),
+        e: parsePositive(pr['e'], 'e'),
+        P: parseVec2(pr['P'], 'P'),
+        ...(assemblySeed ? { assemblySeed } : {}),
+      },
+      branches: [],
+      theta0,
+    };
+  } else if (type === 'stephenson3B') {
+    const seedRaw = pr['assemblySeed'];
+    const assemblySeed: Record<string, Vec2> | undefined =
+      seedRaw && typeof seedRaw === 'object'
+        ? Object.fromEntries(
+            Object.entries(seedRaw as Record<string, unknown>).map(([k, v]) => [
+              k,
+              parseVec2(v, `assemblySeed.${k}`),
+            ]),
+          )
+        : undefined;
+    sessionMech = {
+      type: 'stephenson3B',
+      params: {
+        O2: parseVec2(pr['O2'], 'O2'),
+        O4: parseVec2(pr['O4'], 'O4'),
+        O6: parseVec2(pr['O6'], 'O6'),
+        a: parsePositive(pr['a'], 'a'),
+        b: parsePositive(pr['b'], 'b'),
+        c: parsePositive(pr['c'], 'c'),
+        C: parseVec2(pr['C'], 'C'),
+        d2: parsePositive(pr['d2'], 'd2'),
+        f: parsePositive(pr['f'], 'f'),
+        P: parseVec2(pr['P'], 'P'),
+        ...(assemblySeed ? { assemblySeed } : {}),
+      },
+      branches: [],
+      theta0,
+    };
+  } else if (type === 'custom') {
+    if (!pr['graph'] || typeof pr['graph'] !== 'object') {
+      throw new Error('Custom mechanism requires params.graph');
+    }
+    const seedRaw = pr['assemblySeed'];
+    const assemblySeed: Record<string, Vec2> | undefined =
+      seedRaw && typeof seedRaw === 'object'
+        ? Object.fromEntries(
+            Object.entries(seedRaw as Record<string, unknown>).map(([k, v]) => [
+              k,
+              parseVec2(v, `assemblySeed.${k}`),
+            ]),
+          )
+        : undefined;
+    sessionMech = {
+      type: 'custom',
+      params: {
+        name: typeof pr['name'] === 'string' ? pr['name'] : 'Custom Mechanism',
+        graph: pr['graph'] as import('./types.js').MechanismGraph,
+        ...(assemblySeed ? { assemblySeed } : {}),
+      },
+      branches: branchesRaw.map((b, i) => parseBranch(b, `branches[${i}]`)),
+      theta0,
+    };
   } else {
     throw new Error(`Unsupported mechanism type: ${String(type)}`);
   }
@@ -1346,6 +1660,66 @@ export function sessionToMechanism(doc: SessionDocument): MechanismConfig {
           minLength: m.params.minLength,
           maxLength: m.params.maxLength,
           branches: [m.branches[0], m.branches[1]],
+        },
+      };
+    case 'watt1Ternary':
+      return {
+        type: 'watt1Ternary',
+        params: {
+          ...m.params,
+          branches: [m.branches[0], m.branches[1]],
+          theta0: m.theta0,
+        },
+      };
+    case 'watt2Ternary':
+      return {
+        type: 'watt2Ternary',
+        params: {
+          ...m.params,
+          branches: [m.branches[0], m.branches[1]],
+          theta0: m.theta0,
+        },
+      };
+    case 'stephenson1':
+      return {
+        type: 'stephenson1',
+        params: {
+          ...m.params,
+          branches: [m.branches[0], m.branches[1]],
+          theta0: m.theta0,
+        },
+      };
+    case 'stephenson2A':
+      return {
+        type: 'stephenson2A',
+        params: {
+          ...m.params,
+          theta0: m.theta0,
+        },
+      };
+    case 'stephenson2B':
+      return {
+        type: 'stephenson2B',
+        params: {
+          ...m.params,
+          theta0: m.theta0,
+        },
+      };
+    case 'stephenson3B':
+      return {
+        type: 'stephenson3B',
+        params: {
+          ...m.params,
+          theta0: m.theta0,
+        },
+      };
+    case 'custom':
+      return {
+        type: 'custom',
+        params: {
+          name: m.params.name,
+          graph: structuredClone(m.params.graph),
+          ...(m.params.assemblySeed ? { assemblySeed: m.params.assemblySeed } : {}),
         },
       };
   }

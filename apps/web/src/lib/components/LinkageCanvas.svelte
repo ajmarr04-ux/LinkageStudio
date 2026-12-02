@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import {
-    getMechanismTopology,
+    getTopologyForMechanism,
     solveMechanismPose,
     sweepMechanism,
     type Bounds2D,
@@ -57,7 +57,7 @@
   let rafId: number | null = null;
   let hasInitialFit = false;
 
-  const jointIds = $derived(getMechanismTopology(studio.mechanism.type).allJoints);
+  const jointIds = $derived(getTopologyForMechanism(studio.mechanism).allJoints);
 
   // Active preview mechanism in Inverse mode (supports 4-bar, Watt II, Stephenson III, and cognates)
   const inversePreviewMech = $derived.by<MechanismConfig | null>(() => {

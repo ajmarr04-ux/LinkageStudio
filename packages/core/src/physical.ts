@@ -1418,7 +1418,14 @@ export function analyzePhysicalCycle(
   const pinSpans = computePinSpans(mechanism.type, physical);
   const topo = getMechanismTopology(mechanism.type);
   const plan = createSolvePlan(mechanism);
-  const theta0 = mechanism.type === 'actuatorFourBar' ? 0 : mechanism.params.theta0;
+  const theta0 =
+    mechanism.type === 'actuatorFourBar'
+      ? 0
+      : mechanism.type === 'custom'
+        ? mechanism.params.graph.input.kind === 'rotary'
+          ? mechanism.params.graph.input.theta0
+          : 0
+        : mechanism.params.theta0;
 
   let minClearanceMm = Infinity;
   let minClearanceTheta = 0;

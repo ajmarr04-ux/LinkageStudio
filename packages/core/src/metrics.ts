@@ -735,6 +735,196 @@ export function transformMechanism(
         },
       };
     }
+    case 'watt1Ternary': {
+      const p = mech.params;
+      return {
+        type: 'watt1Ternary',
+        params: {
+          O2: xfPt(p.O2),
+          O4: xfPt(p.O4),
+          a: p.a * scale,
+          b: p.b * scale,
+          c: p.c * scale,
+          C: xfVec(p.C),
+          E: xfVec(p.E),
+          e: p.e * scale,
+          f: p.f * scale,
+          P: xfVec(p.P),
+          branches: [p.branches[0], p.branches[1]],
+          theta0: normalizeAngleRad(p.theta0 + rotRad),
+        },
+      };
+    }
+    case 'watt2Ternary': {
+      const p = mech.params;
+      return {
+        type: 'watt2Ternary',
+        params: {
+          O2: xfPt(p.O2),
+          O4: xfPt(p.O4),
+          O6: xfPt(p.O6),
+          a: p.a * scale,
+          b: p.b * scale,
+          c: p.c * scale,
+          E: xfVec(p.E),
+          e: p.e * scale,
+          f: p.f * scale,
+          P: xfVec(p.P),
+          branches: [p.branches[0], p.branches[1]],
+          theta0: normalizeAngleRad(p.theta0 + rotRad),
+        },
+      };
+    }
+    case 'stephenson1': {
+      const p = mech.params;
+      return {
+        type: 'stephenson1',
+        params: {
+          O2: xfPt(p.O2),
+          O4: xfPt(p.O4),
+          a: p.a * scale,
+          b: p.b * scale,
+          c: p.c * scale,
+          C: xfVec(p.C),
+          E: xfVec(p.E),
+          e: p.e * scale,
+          f: p.f * scale,
+          P: xfVec(p.P),
+          branches: [p.branches[0], p.branches[1]],
+          theta0: normalizeAngleRad(p.theta0 + rotRad),
+        },
+      };
+    }
+    case 'stephenson2A': {
+      const p = mech.params;
+      const seed: Record<string, Vec2> | undefined = p.assemblySeed
+        ? Object.fromEntries(Object.entries(p.assemblySeed).map(([k, v]) => [k, xfPt(v)]))
+        : undefined;
+      return {
+        type: 'stephenson2A',
+        params: {
+          O2: xfPt(p.O2),
+          O4: xfPt(p.O4),
+          a: p.a * scale,
+          C: xfVec(p.C),
+          b: p.b * scale,
+          c: p.c * scale,
+          d2: p.d2 * scale,
+          E: xfVec(p.E),
+          f: p.f * scale,
+          P: xfVec(p.P),
+          theta0: normalizeAngleRad(p.theta0 + rotRad),
+          ...(seed ? { assemblySeed: seed } : {}),
+        },
+      };
+    }
+    case 'stephenson2B': {
+      const p = mech.params;
+      const seed: Record<string, Vec2> | undefined = p.assemblySeed
+        ? Object.fromEntries(Object.entries(p.assemblySeed).map(([k, v]) => [k, xfPt(v)]))
+        : undefined;
+      return {
+        type: 'stephenson2B',
+        params: {
+          O2: xfPt(p.O2),
+          O4: xfPt(p.O4),
+          a: p.a * scale,
+          b: p.b * scale,
+          C: xfVec(p.C),
+          d2: p.d2 * scale,
+          E: xfVec(p.E),
+          c: p.c * scale,
+          e: p.e * scale,
+          P: xfVec(p.P),
+          theta0: normalizeAngleRad(p.theta0 + rotRad),
+          ...(seed ? { assemblySeed: seed } : {}),
+        },
+      };
+    }
+    case 'stephenson3B': {
+      const p = mech.params;
+      const seed: Record<string, Vec2> | undefined = p.assemblySeed
+        ? Object.fromEntries(Object.entries(p.assemblySeed).map(([k, v]) => [k, xfPt(v)]))
+        : undefined;
+      return {
+        type: 'stephenson3B',
+        params: {
+          O2: xfPt(p.O2),
+          O4: xfPt(p.O4),
+          O6: xfPt(p.O6),
+          a: p.a * scale,
+          b: p.b * scale,
+          c: p.c * scale,
+          C: xfVec(p.C),
+          d2: p.d2 * scale,
+          f: p.f * scale,
+          P: xfVec(p.P),
+          theta0: normalizeAngleRad(p.theta0 + rotRad),
+          ...(seed ? { assemblySeed: seed } : {}),
+        },
+      };
+    }
+    case 'custom': {
+      const p = mech.params;
+      const seed: Record<string, Vec2> | undefined = p.assemblySeed
+        ? Object.fromEntries(Object.entries(p.assemblySeed).map(([k, v]) => [k, xfPt(v)]))
+        : undefined;
+      return {
+        type: 'custom',
+        params: {
+          name: p.name,
+          graph: {
+            ...p.graph,
+            joints: p.graph.joints.map((j) => ({
+              ...j,
+              ...(j.pos ? { pos: xfPt(j.pos) } : {}),
+              ...(j.sliderAxis
+                ? {
+                    sliderAxis: {
+                      ...j.sliderAxis,
+                      origin: j.sliderAxis.carrierJoints
+                        ? xfVec(j.sliderAxis.origin)
+                        : xfPt(j.sliderAxis.origin),
+                      angleRad: j.sliderAxis.carrierJoints
+                        ? j.sliderAxis.angleRad
+                        : normalizeAngleRad(j.sliderAxis.angleRad + rotRad),
+                    },
+                  }
+                : {}),
+            })),
+            links: p.graph.links.map((lk) => ({
+              ...lk,
+              ...(lk.lengths
+                ? { lengths: lk.lengths.map(([a, b, L]) => [a, b, L * scale] as [string, string, number]) }
+                : {}),
+              ...(lk.rigidPoints
+                ? {
+                    rigidPoints: lk.rigidPoints.map((rp) => ({
+                      ...rp,
+                      u: rp.u * scale,
+                      v: rp.v * scale,
+                    })),
+                  }
+                : {}),
+            })),
+            input:
+              p.graph.input.kind === 'rotary'
+                ? {
+                    ...p.graph.input,
+                    length: p.graph.input.length * scale,
+                    theta0: normalizeAngleRad(p.graph.input.theta0 + rotRad),
+                  }
+                : {
+                    ...p.graph.input,
+                    armLength: p.graph.input.armLength * scale,
+                    minLength: p.graph.input.minLength * scale,
+                    maxLength: p.graph.input.maxLength * scale,
+                  },
+          },
+          ...(seed ? { assemblySeed: seed } : {}),
+        },
+      };
+    }
   }
 }
 

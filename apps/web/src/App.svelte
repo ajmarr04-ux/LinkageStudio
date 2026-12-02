@@ -344,6 +344,18 @@
 
   <CrankStrip />
 
+  {#if studio.catalogueOpen}
+    {#await import('./lib/components/MechanismCatalogueModal.svelte') then { default: MechanismCatalogueModal }}
+      <MechanismCatalogueModal />
+    {/await}
+  {/if}
+
+  {#if studio.customBuilderOpen}
+    {#await import('./lib/components/CustomBuilderPanel.svelte') then { default: CustomBuilderPanel }}
+      <CustomBuilderPanel />
+    {/await}
+  {/if}
+
   {#if studio.notice}
     <div
       id="studio-toast"

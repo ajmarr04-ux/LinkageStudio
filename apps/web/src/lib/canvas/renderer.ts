@@ -1,5 +1,5 @@
 import {
-  getMechanismTopology,
+  getTopologyForMechanism,
   mmToDisplay,
   radToDeg,
   solveMechanismPose,
@@ -173,6 +173,8 @@ function isJointLocked(jid: MechanismJointId, locks: ParamLocks): boolean {
       return false;
     case 'P':
       return locks.P;
+    default:
+      return false;
   }
 }
 
@@ -223,7 +225,7 @@ export function renderCanvas(
 ): void {
   const pal = scene.theme === 'dark' ? DARK_PALETTE : LIGHT_PALETTE;
   const toScr = (wx: number, wy: number) => worldToScreen(cam, wx, wy, width, height);
-  const topo = getMechanismTopology(scene.mechanism.type);
+  const topo = getTopologyForMechanism(scene.mechanism);
 
   // 1. Background
   ctx.fillStyle = pal.bg;
@@ -345,7 +347,12 @@ export function renderCanvas(
           ? scene.mechanism.params.minLength +
             (i / Math.max(1, count - 1)) *
               (scene.mechanism.params.maxLength - scene.mechanism.params.minLength)
-          : scene.mechanism.params.theta0 + (i * TWO_PI) / count;
+          : (scene.mechanism.type === 'custom'
+              ? scene.mechanism.params.graph.input.kind === 'rotary'
+                ? scene.mechanism.params.graph.input.theta0
+                : 0
+              : scene.mechanism.params.theta0) +
+            (i * TWO_PI) / count;
       const gPose = solveMechanismPose(scene.mechanism, gInput);
       if (!gPose.assembled) continue;
 
@@ -713,7 +720,7 @@ export function renderCanvas(
     if (jid === 'P') {
       drawTracePoint(ctx, sx, sy, pal, state);
     } else {
-      drawJointPin(ctx, sx, sy, JOINT_DISPLAY_LABELS[jid], pal, state);
+      drawJointPin(ctx, sx, sy, JOINT_DISPLAY_LABELS[jid] ?? jid, pal, state);
     }
   }
 
@@ -913,7 +920,7 @@ export function hitTestScene(
   sweep: MechanismSweepResult,
 ): HoverTarget {
   const toScr = (wx: number, wy: number) => worldToScreen(cam, wx, wy, width, height);
-  const topo = getMechanismTopology(mechanism.type);
+  const topo = getTopologyForMechanism(mechanism);
 
   // 1. Joints (trace point P first, then moving joints, then ground pivots)
   const orderedJoints: MechanismJointId[] = [

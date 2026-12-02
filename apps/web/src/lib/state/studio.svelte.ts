@@ -15,17 +15,20 @@ import {
   normalizePhysicalForMechanism,
   serializeSession,
   sessionToMechanism,
+  solveMechanismOtherAssemblies,
   solveMechanismPose,
   solvePoseDerivatives,
   sweepKinematics,
   sweepMechanism,
   type AnalysisSeriesId,
+  type AssemblyModeInfo,
   type Branch,
   type FourBarParams,
   type KinematicsSweepResult,
   type KineticsSweepResult,
   type MechanismConfig,
   type MechanismDiagnostics,
+  type MechanismGraph,
   type MechanismJointId,
   type MechanismPose,
   type MechanismSweepResult,
@@ -72,13 +75,20 @@ const MIN_LINK_MM = 2;
 
 const TYPE_DISPLAY_NAMES: Record<MechanismType, string> = {
   fourbar: '4-bar',
-  watt1: 'Watt I',
-  watt2: 'Watt II',
-  stephenson3: 'Stephenson III',
+  watt1: 'Watt I (Binary)',
+  watt1Ternary: 'Watt I (Ternary)',
+  watt2: 'Watt II (Binary)',
+  watt2Ternary: 'Watt II (Ternary)',
+  stephenson1: 'Stephenson I',
+  stephenson2A: 'Stephenson II (Ternary)',
+  stephenson2B: 'Stephenson II (Binary)',
+  stephenson3: 'Stephenson III (Crank)',
+  stephenson3B: 'Stephenson III (Triad)',
   sliderCrank: 'Slider-Crank',
   invertedSliderCrank: 'Inverted Slider-Crank',
   sixbarSlider: '6-Bar Slider',
   actuatorFourBar: 'Actuator 4-Bar',
+  custom: 'Custom Graph',
 };
 
 function cloneMechanism(m: MechanismConfig): MechanismConfig {
@@ -227,6 +237,8 @@ function cloneMechanism(m: MechanismConfig): MechanismConfig {
         },
       };
     }
+    default:
+      return JSON.parse(JSON.stringify(m)) as MechanismConfig;
   }
 }
 
@@ -300,6 +312,11 @@ class StudioStore {
   currentView: { center: Vec2; zoom: number } = { center: [45, 15], zoom: 3.4 };
   canvasSnapshotFn: (() => Promise<Blob | null>) | null = null;
 
+  // v2.4 Catalogue, Custom Builder & Newton Assembly Finder
+  catalogueOpen = $state<boolean>(false);
+  customBuilderOpen = $state<boolean>(false);
+  otherAssemblies = $state<AssemblyModeInfo[]>([]);
+
   // User-facing transient notice / toast
   notice = $state<Notice | null>(null);
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -363,7 +380,7 @@ class StudioStore {
 
   groundLength: number = $derived.by(() => {
     const m = this.mechanism;
-    if (m.type === 'sliderCrank') return 0;
+    if (m.type === 'sliderCrank' || m.type === 'custom') return 0;
     return Math.hypot(m.params.O4[0] - m.params.O2[0], m.params.O4[1] - m.params.O2[1]);
   });
 
@@ -400,6 +417,7 @@ class StudioStore {
   }
 
   private clampLinkLengths(m: MechanismConfig): void {
+    if (m.type === 'custom') return;
     m.params.a = Math.max(MIN_LINK_MM, m.params.a);
     if (m.type === 'fourbar') {
       m.params.b = Math.max(MIN_LINK_MM, m.params.b);
@@ -492,6 +510,7 @@ class StudioStore {
     this.mechanism = cloneMechanism(first.mechanism);
     this.presetId = first.id;
     this.selectedJoint = null;
+    this.otherAssemblies = [];
     this.ensureAssembledAngle();
     this.requestFitView();
   }
@@ -504,8 +523,79 @@ class StudioStore {
     this.mechanism = cloneMechanism(preset.mechanism);
     this.presetId = preset.id;
     this.selectedJoint = null;
+    this.otherAssemblies = [];
     this.ensureAssembledAngle();
     this.requestFitView();
+  }
+
+  findOtherAssemblies(): AssemblyModeInfo[] {
+    const curJoints = this.pose.assembled ? this.pose.joints : undefined;
+    const modes = solveMechanismOtherAssemblies(this.mechanism, this.theta, curJoints);
+    this.otherAssemblies = modes;
+    if (modes.length === 0) {
+      this.showNotice('No assembled modes found at this crank angle', 'warning');
+    } else {
+      this.showNotice(`Found ${modes.length} distinct assembly mode${modes.length === 1 ? '' : 's'}`, 'info');
+    }
+    return modes;
+  }
+
+  applyAssemblyMode(mode: AssemblyModeInfo): void {
+    const m = this.mechanism;
+    if (
+      m.type !== 'stephenson2A' &&
+      m.type !== 'stephenson2B' &&
+      m.type !== 'stephenson3B' &&
+      m.type !== 'custom'
+    ) {
+      return;
+    }
+    const seed: Record<string, Vec2> = {};
+    for (const [k, v] of Object.entries(mode.joints)) {
+      seed[k] = [v[0], v[1]];
+    }
+    this.commitTransaction();
+    this.updateMechanism((d) => {
+      if (
+        d.type === 'stephenson2A' ||
+        d.type === 'stephenson2B' ||
+        d.type === 'stephenson3B' ||
+        d.type === 'custom'
+      ) {
+        d.params.assemblySeed = seed;
+        if (d.type !== 'custom') {
+          d.params.theta0 = this.theta;
+        }
+      }
+    });
+    this.showNotice(`Switched to assembly mode #${mode.id + 1}`, 'success');
+  }
+
+  applyCustomMechanism(
+    name: string,
+    graph: MechanismGraph,
+    assemblySeed?: Record<string, Vec2>,
+  ): void {
+    this.commitTransaction();
+    this.pushUndo(cloneMechanism(this.mechanism));
+    this.mechanism = {
+      type: 'custom',
+      params: {
+        name,
+        graph: JSON.parse(JSON.stringify(graph)) as MechanismGraph,
+        ...(assemblySeed
+          ? { assemblySeed: JSON.parse(JSON.stringify(assemblySeed)) as Record<string, Vec2> }
+          : {}),
+      },
+    };
+    this.presetId = null;
+    this.selectedJoint = null;
+    this.otherAssemblies = [];
+    this.customBuilderOpen = false;
+    this.mode = 'forward';
+    this.ensureAssembledAngle();
+    this.requestFitView();
+    this.showNotice(`Compiled and loaded "${name}"`, 'success');
   }
 
   setMode(nextMode: 'forward' | 'inverse'): void {
@@ -683,7 +773,13 @@ class StudioStore {
     this.updateMechanism((m) => {
       if (m.type === 'fourbar' || m.type === 'sliderCrank') {
         if (dyadIndex === 0) m.params.branch = val;
-      } else if (m.type !== 'invertedSliderCrank') {
+      } else if (
+        m.type !== 'invertedSliderCrank' &&
+        m.type !== 'stephenson2A' &&
+        m.type !== 'stephenson2B' &&
+        m.type !== 'stephenson3B' &&
+        m.type !== 'custom'
+      ) {
         m.params.branches[dyadIndex] = val;
       }
     });
@@ -781,10 +877,21 @@ class StudioStore {
     const curPose = this.pose;
     const m = this.mechanism;
 
+    if (m.type === 'custom') {
+      this.updateMechanism((d) => {
+        if (d.type !== 'custom') return;
+        const gj = d.params.graph.joints.find((j) => j.id === joint && j.ground);
+        if (gj) {
+          gj.pos = [x, y];
+        }
+      });
+      return;
+    }
+
     if (joint === 'O2') {
       if (this.locks.O2) return;
       this.updateMechanism((d) => {
-        d.params.O2 = [x, y];
+        if (d.type !== 'custom') d.params.O2 = [x, y];
       });
       return;
     }
@@ -792,20 +899,30 @@ class StudioStore {
     if (joint === 'O4') {
       if (m.type === 'sliderCrank' || this.locks.O4) return;
       this.updateMechanism((d) => {
-        if (d.type !== 'sliderCrank') d.params.O4 = [x, y];
+        if (d.type !== 'sliderCrank' && d.type !== 'custom') d.params.O4 = [x, y];
       });
       return;
     }
 
     if (joint === 'O6') {
       if (
-        (m.type !== 'watt2' && m.type !== 'stephenson3' && m.type !== 'actuatorFourBar') ||
+        (m.type !== 'watt2' &&
+          m.type !== 'watt2Ternary' &&
+          m.type !== 'stephenson3' &&
+          m.type !== 'stephenson3B' &&
+          m.type !== 'actuatorFourBar') ||
         this.locks.O6
       ) {
         return;
       }
       this.updateMechanism((d) => {
-        if (d.type === 'watt2' || d.type === 'stephenson3' || d.type === 'actuatorFourBar') {
+        if (
+          d.type === 'watt2' ||
+          d.type === 'watt2Ternary' ||
+          d.type === 'stephenson3' ||
+          d.type === 'stephenson3B' ||
+          d.type === 'actuatorFourBar'
+        ) {
           d.params.O6 = [x, y];
         }
       });
@@ -816,6 +933,14 @@ class StudioStore {
       if (m.type === 'actuatorFourBar') {
         const len = Math.hypot(x - m.params.O2[0], y - m.params.O2[1]);
         this.setStrokeMm(len);
+        return;
+      }
+      if (
+        m.type === 'watt1Ternary' ||
+        m.type === 'watt2Ternary' ||
+        m.type === 'stephenson2B' ||
+        m.type === 'stephenson3B'
+      ) {
         return;
       }
       const dx = x - m.params.O2[0];
@@ -832,6 +957,7 @@ class StudioStore {
         const newAy = m.params.O2[1] + newA * Math.sin(newTheta);
         const bPt = curPose.joints['B'];
         this.updateMechanism((d) => {
+          if (d.type === 'custom') return;
           d.params.a = newA;
           if (
             d.type !== 'invertedSliderCrank' &&
@@ -894,12 +1020,24 @@ class StudioStore {
       const branch: Branch = cross >= 0 ? 1 : -1;
 
       this.updateMechanism((d) => {
-        if (d.type === 'sliderCrank' || d.type === 'invertedSliderCrank') return;
+        if (
+          d.type === 'sliderCrank' ||
+          d.type === 'invertedSliderCrank' ||
+          d.type === 'custom'
+        ) {
+          return;
+        }
         d.params.b = newB;
         d.params.c = newC;
         if (d.type === 'fourbar') d.params.branch = branch;
         else if (d.type === 'actuatorFourBar') d.params.branches[1] = branch;
-        else d.params.branches[0] = branch;
+        else if (
+          d.type !== 'stephenson2A' &&
+          d.type !== 'stephenson2B' &&
+          d.type !== 'stephenson3B'
+        ) {
+          d.params.branches[0] = branch;
+        }
       });
       return;
     }
@@ -1015,7 +1153,7 @@ class StudioStore {
       const local = this.projectLocal(p1, p2, x, y);
       if (!local) return;
       this.updateMechanism((d) => {
-        d.params.P = local;
+        if (d.type !== 'custom') d.params.P = local;
       });
     }
   }
