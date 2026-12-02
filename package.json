@@ -1,0 +1,27 @@
+{
+  "name": "linkage-studio",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.21.0",
+  "scripts": {
+    "dev": "pnpm --filter @linkage-studio/web dev",
+    "build": "pnpm --filter @linkage-studio/core build && pnpm --filter @linkage-studio/web build",
+    "preview": "pnpm --filter @linkage-studio/web preview",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "eslint .",
+    "test": "pnpm --filter @linkage-studio/core test",
+    "test:e2e": "pnpm --filter @linkage-studio/web test:e2e",
+    "check:size": "node scripts/check-bundle-size.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.22.0",
+    "@types/node": "^22.13.10",
+    "eslint": "^9.22.0",
+    "eslint-plugin-svelte": "^3.2.2",
+    "globals": "^16.0.0",
+    "svelte-eslint-parser": "^1.0.2",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.26.1",
+    "vitest": "^3.0.8"
+  }
+}
