@@ -8,6 +8,8 @@ import type {
   MechanismConfig,
   MechanismJointId,
   MovingLinkId,
+  PhysicalJointOverride,
+  PhysicalLinkConfig,
   PointForceLoad,
   SessionAnalysis,
   SessionConstraints,
@@ -321,7 +323,43 @@ export function serializeSession(
     };
   }
   if (physical) {
-    extras.physical = { ...physical };
+    extras.physical = {
+      ...(physical.enabled !== undefined ? { enabled: physical.enabled } : {}),
+      pinDiameterMm: physical.pinDiameterMm,
+      bossDiameterMm: physical.bossDiameterMm,
+      ...(physical.defaultBarWidthMm !== undefined
+        ? { defaultBarWidthMm: physical.defaultBarWidthMm }
+        : {}),
+      ...(physical.defaultThicknessMm !== undefined
+        ? { defaultThicknessMm: physical.defaultThicknessMm }
+        : {}),
+      ...(physical.defaultDensityKgM3 !== undefined
+        ? { defaultDensityKgM3: physical.defaultDensityKgM3 }
+        : {}),
+      minClearanceMm: physical.minClearanceMm,
+      ...(physical.groundLayer !== undefined ? { groundLayer: physical.groundLayer } : {}),
+      ...(physical.groundPlate !== undefined
+        ? {
+            groundPlate: physical.groundPlate
+              ? physical.groundPlate.map((pt) => [pt[0], pt[1]] as Vec2)
+              : null,
+          }
+        : {}),
+      ...(physical.jointOverrides && Object.keys(physical.jointOverrides).length > 0
+        ? {
+            jointOverrides: Object.fromEntries(
+              Object.entries(physical.jointOverrides).map(([k, v]) => [k, { ...v }]),
+            ),
+          }
+        : {}),
+      ...(physical.links && Object.keys(physical.links).length > 0
+        ? {
+            links: Object.fromEntries(
+              Object.entries(physical.links).map(([k, v]) => [k, { ...v }]),
+            ),
+          }
+        : {}),
+    };
   }
 
   let sessionMech: SessionMechanism;
@@ -702,6 +740,14 @@ export function parseSession(raw: unknown): SessionDocument {
     } else if (isFiniteNum(cr['maxPeakAccelMmS2']) && cr['maxPeakAccelMmS2'] > 0) {
       constraints.maxPeakAccelMmS2 = cr['maxPeakAccelMmS2'];
     }
+    if (typeof cr['noInterference'] === 'boolean') {
+      constraints.noInterference = cr['noInterference'];
+    }
+    if (cr['minClearanceMm'] === null) {
+      constraints.minClearanceMm = null;
+    } else if (isFiniteNum(cr['minClearanceMm']) && cr['minClearanceMm'] >= 0) {
+      constraints.minClearanceMm = cr['minClearanceMm'];
+    }
   }
 
   let loads: SessionLoads | undefined;
@@ -847,12 +893,86 @@ export function parseSession(raw: unknown): SessionDocument {
   let physical: SessionPhysical | undefined;
   if (obj['physical'] && typeof obj['physical'] === 'object') {
     const ph = obj['physical'] as Record<string, unknown>;
-    physical = {
+    const parsed: SessionPhysical = {
       ...(typeof ph['enabled'] === 'boolean' ? { enabled: ph['enabled'] } : {}),
-      pinDiameterMm: isFiniteNum(ph['pinDiameterMm']) && ph['pinDiameterMm'] > 0 ? ph['pinDiameterMm'] : 6,
-      bossDiameterMm: isFiniteNum(ph['bossDiameterMm']) && ph['bossDiameterMm'] > 0 ? ph['bossDiameterMm'] : 14,
-      minClearanceMm: isFiniteNum(ph['minClearanceMm']) && ph['minClearanceMm'] >= 0 ? ph['minClearanceMm'] : 1,
+      pinDiameterMm:
+        isFiniteNum(ph['pinDiameterMm']) && ph['pinDiameterMm'] > 0 ? ph['pinDiameterMm'] : 6,
+      bossDiameterMm:
+        isFiniteNum(ph['bossDiameterMm']) && ph['bossDiameterMm'] > 0 ? ph['bossDiameterMm'] : 14,
+      minClearanceMm:
+        isFiniteNum(ph['minClearanceMm']) && ph['minClearanceMm'] >= 0 ? ph['minClearanceMm'] : 1,
     };
+    if (isFiniteNum(ph['defaultBarWidthMm']) && ph['defaultBarWidthMm'] > 0) {
+      parsed.defaultBarWidthMm = ph['defaultBarWidthMm'];
+    }
+    if (isFiniteNum(ph['defaultThicknessMm']) && ph['defaultThicknessMm'] > 0) {
+      parsed.defaultThicknessMm = ph['defaultThicknessMm'];
+    }
+    if (isFiniteNum(ph['defaultDensityKgM3']) && ph['defaultDensityKgM3'] > 0) {
+      parsed.defaultDensityKgM3 = ph['defaultDensityKgM3'];
+    }
+    if (isFiniteNum(ph['groundLayer']) && Number.isInteger(ph['groundLayer'])) {
+      parsed.groundLayer = ph['groundLayer'];
+    }
+    if (ph['groundPlate'] === null) {
+      parsed.groundPlate = null;
+    } else if (Array.isArray(ph['groundPlate'])) {
+      const pts: Vec2[] = [];
+      for (const item of ph['groundPlate']) {
+        if (Array.isArray(item) && item.length === 2 && isFiniteNum(item[0]) && isFiniteNum(item[1])) {
+          pts.push([item[0], item[1]]);
+        }
+      }
+      if (pts.length >= 3) {
+        parsed.groundPlate = pts;
+      }
+    }
+    if (ph['jointOverrides'] && typeof ph['jointOverrides'] === 'object') {
+      const joOut: Partial<Record<MechanismJointId, PhysicalJointOverride>> = {};
+      for (const [jid, val] of Object.entries(ph['jointOverrides'] as Record<string, unknown>)) {
+        if (!VALID_JOINT_IDS.has(jid) || !val || typeof val !== 'object') continue;
+        const vo = val as Record<string, unknown>;
+        const entry: PhysicalJointOverride = {};
+        if (isFiniteNum(vo['pinDiameterMm']) && vo['pinDiameterMm'] > 0) {
+          entry.pinDiameterMm = vo['pinDiameterMm'];
+        }
+        if (isFiniteNum(vo['bossDiameterMm']) && vo['bossDiameterMm'] > 0) {
+          entry.bossDiameterMm = vo['bossDiameterMm'];
+        }
+        if (Object.keys(entry).length > 0) {
+          joOut[jid as MechanismJointId] = entry;
+        }
+      }
+      if (Object.keys(joOut).length > 0) {
+        parsed.jointOverrides = joOut;
+      }
+    }
+    if (ph['links'] && typeof ph['links'] === 'object') {
+      const linksOut: Partial<Record<MovingLinkId, PhysicalLinkConfig>> = {};
+      for (const [lid, val] of Object.entries(ph['links'] as Record<string, unknown>)) {
+        if (!VALID_MOVING_LINKS.has(lid) || !val || typeof val !== 'object') continue;
+        const lo = val as Record<string, unknown>;
+        if (!isFiniteNum(lo['layer']) || !Number.isInteger(lo['layer'])) continue;
+        const entry: PhysicalLinkConfig = { layer: lo['layer'] };
+        if (isFiniteNum(lo['barWidthMm']) && lo['barWidthMm'] > 0) {
+          entry.barWidthMm = lo['barWidthMm'];
+        }
+        if (isFiniteNum(lo['filletRadiusMm']) && lo['filletRadiusMm'] >= 0) {
+          entry.filletRadiusMm = lo['filletRadiusMm'];
+        }
+        if (isFiniteNum(lo['thicknessMm']) && lo['thicknessMm'] > 0) {
+          entry.thicknessMm = lo['thicknessMm'];
+        }
+        if (isFiniteNum(lo['densityKgM3']) && lo['densityKgM3'] > 0) {
+          entry.densityKgM3 = lo['densityKgM3'];
+        }
+        linksOut[lid as MovingLinkId] = entry;
+      }
+      if (Object.keys(linksOut).length > 0) {
+        parsed.links = linksOut;
+      }
+    }
+    physical = parsed;
   }
 
   const extras: Partial<

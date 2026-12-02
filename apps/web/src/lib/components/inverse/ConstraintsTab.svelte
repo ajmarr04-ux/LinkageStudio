@@ -488,6 +488,62 @@
   <div class="constraint-card">
     <label class="constraint-row">
       <span class="c-info">
+        <strong>No same-layer interference</strong>
+        <small>Hard constraint with auto-assigned layer stack</small>
+      </span>
+      <input
+        type="checkbox"
+        id="constraint-no-interference"
+        checked={Boolean(inverse.constraints.noInterference)}
+        onchange={(e) => {
+          inverse.constraints = {
+            ...inverse.constraints,
+            noInterference: (e.currentTarget as HTMLInputElement).checked,
+          };
+        }}
+      />
+    </label>
+    <label class="constraint-row">
+      <span class="c-info">
+        <strong>Min clearance ≥ X (mm)</strong>
+        <small>Hard clearance between same-layer outlines</small>
+      </span>
+      <input
+        type="checkbox"
+        id="constraint-min-clearance-toggle"
+        checked={inverse.constraints.minClearanceMm !== null && inverse.constraints.minClearanceMm !== undefined}
+        onchange={(e) => {
+          const on = (e.currentTarget as HTMLInputElement).checked;
+          inverse.constraints = {
+            ...inverse.constraints,
+            minClearanceMm: on ? 1 : null,
+          };
+        }}
+      />
+    </label>
+    {#if inverse.constraints.minClearanceMm !== null && inverse.constraints.minClearanceMm !== undefined}
+      <div class="num-row">
+        <span>Clearance (mm)</span>
+        <input
+          type="number"
+          id="constraint-min-clearance-value"
+          min="0"
+          step="0.25"
+          value={inverse.constraints.minClearanceMm}
+          onchange={(e) => {
+            const v = Number((e.currentTarget as HTMLInputElement).value);
+            if (Number.isFinite(v) && v >= 0) {
+              inverse.constraints = { ...inverse.constraints, minClearanceMm: v };
+            }
+          }}
+        />
+      </div>
+    {/if}
+  </div>
+
+  <div class="constraint-card">
+    <label class="constraint-row">
+      <span class="c-info">
         <strong>Peak input torque ≤ X</strong>
         <small>Soft constraint using session loads &amp; rpm</small>
       </span>

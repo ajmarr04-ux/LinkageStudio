@@ -52,13 +52,20 @@
   }
 
   function handleExportDXF() {
+    const phys = studio.physical.enabled ? studio.physicalNormalized : null;
     const dxf = exportMechanismDXF(studio.mechanism, studio.pose, studio.sweep, {
       target: inverse.target
         ? { points: inverse.target.points, closed: inverse.target.closed }
         : null,
+      physical: phys,
     });
     downloadTextFile(`${baseFilename()}.dxf`, dxf, 'application/dxf');
-    studio.showNotice('Exported AutoCAD R12 DXF (1 unit = 1 mm)', 'success');
+    studio.showNotice(
+      phys
+        ? 'Exported outline DXF with stack layers & pin holes (1 unit = 1 mm)'
+        : 'Exported AutoCAD R12 DXF (1 unit = 1 mm)',
+      'success',
+    );
     closeMenu();
   }
 
@@ -83,14 +90,16 @@
   }
 
   function handleExportParamsSW() {
-    const txt = exportParametersSolidWorks(studio.mechanism, studio.unit);
+    const phys = studio.physical.enabled ? studio.physicalNormalized : null;
+    const txt = exportParametersSolidWorks(studio.mechanism, studio.unit, phys);
     downloadTextFile(`${baseFilename()}-params.txt`, txt, 'text/plain');
     studio.showNotice('Exported CAD parameters (SolidWorks equations)', 'success');
     closeMenu();
   }
 
   function handleExportParamsCSV() {
-    const csv = exportParametersCSV(studio.mechanism, studio.unit);
+    const phys = studio.physical.enabled ? studio.physicalNormalized : null;
+    const csv = exportParametersCSV(studio.mechanism, studio.unit, phys);
     downloadTextFile(`${baseFilename()}-params.csv`, csv, 'text/csv');
     studio.showNotice('Exported CAD parameters CSV', 'success');
     closeMenu();

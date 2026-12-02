@@ -1,12 +1,18 @@
 import {
   MECHANISM_PRESETS,
   analyzeMechanism,
+  analyzePhysicalCycle,
+  autoAssignLayers,
+  checkPoseInterference,
   defaultSessionLoads,
+  defaultSessionPhysical,
   degToRad,
+  estimateLinkMassProperties,
   evaluateKineticsSweep,
   getMechanismPresetById,
   getPresetsByType,
   normalizeAngleRad,
+  normalizePhysicalForMechanism,
   serializeSession,
   sessionToMechanism,
   solveMechanismPose,
@@ -24,9 +30,13 @@ import {
   type MechanismPose,
   type MechanismSweepResult,
   type MechanismType,
+  type MovingLinkId,
+  type PhysicalCycleReport,
   type PoseDerivatives,
+  type PosePhysicalCheck,
   type SessionDocument,
   type SessionLoads,
+  type SessionPhysical,
   type SweepMode,
   type Unit,
   type Vec2,
@@ -248,7 +258,7 @@ class StudioStore {
   presetId = $state<string | null>(MECHANISM_PRESETS[0]!.id);
   unit = $state<Unit>('mm');
   theme = $state<'light' | 'dark'>('light');
-  activeTab = $state<'parameters' | 'diagnostics' | 'analysis'>('parameters');
+  activeTab = $state<'parameters' | 'diagnostics' | 'analysis' | 'physical'>('parameters');
 
   // Animation & input state (theta in rad for rotary, actuator length in mm for actuator)
   theta = $state<number>(degToRad(40));
@@ -262,6 +272,10 @@ class StudioStore {
   velocityScale = $state<number>(1.0);
   showPlotPanel = $state<boolean>(false);
   selectedPlotSeries = $state<AnalysisSeriesId[]>(['torqueTotal', 'traceSpeed']);
+
+  // v2.3 Physical Geometry & Interference state (disabled by default; Option A: all moving links on layer 1)
+  physical = $state<SessionPhysical>(defaultSessionPhysical(MECHANISM_PRESETS[0]!.mechanism.type));
+  editingGroundPlate = $state<boolean>(false);
 
   // Locks (FR-3)
   locks = $state<ParamLocks>(defaultLocks());
@@ -316,6 +330,22 @@ class StudioStore {
 
   poseDerivatives: PoseDerivatives = $derived(
     solvePoseDerivatives(this.mechanism, this.theta, this.pose),
+  );
+
+  physicalNormalized: SessionPhysical = $derived(
+    normalizePhysicalForMechanism(this.physical, this.mechanism.type),
+  );
+
+  posePhysical: PosePhysicalCheck | null = $derived(
+    this.physical.enabled
+      ? checkPoseInterference(this.mechanism, this.pose, this.physicalNormalized)
+      : null,
+  );
+
+  physicalReport: PhysicalCycleReport | null = $derived(
+    this.physical.enabled
+      ? analyzePhysicalCycle(this.mechanism, this.physicalNormalized, { numSamples: 360 })
+      : null,
   );
 
   kinematics: KinematicsSweepResult = $derived(sweepKinematics(this.mechanism, this.sweep));
@@ -517,6 +547,7 @@ class StudioStore {
         velocityScale: this.velocityScale,
         selectedSeries: this.selectedPlotSeries,
       },
+      this.physical.enabled ? this.physicalNormalized : undefined,
     );
   }
 
@@ -529,7 +560,11 @@ class StudioStore {
     this.unit = doc.units;
     this.presetId = null;
     this.selectedJoint = null;
+    this.editingGroundPlate = false;
     this.loads = doc.loads ? JSON.parse(JSON.stringify(doc.loads)) : defaultSessionLoads();
+    this.physical = doc.physical
+      ? normalizePhysicalForMechanism(JSON.parse(JSON.stringify(doc.physical)), this.mechanism.type)
+      : defaultSessionPhysical(this.mechanism.type);
     if (doc.analysis) {
       this.rpm = doc.analysis.rpm;
       if (doc.analysis.showVelocityVectors !== undefined) {
@@ -549,6 +584,73 @@ class StudioStore {
     } else {
       this.requestFitView();
     }
+  }
+
+  setPhysicalEnabled(enabled: boolean): void {
+    this.physical = normalizePhysicalForMechanism(
+      { ...this.physical, enabled },
+      this.mechanism.type,
+    );
+    if (!enabled) this.editingGroundPlate = false;
+  }
+
+  updatePhysical(mutator: (p: SessionPhysical) => void): void {
+    const next: SessionPhysical = JSON.parse(JSON.stringify(this.physicalNormalized));
+    mutator(next);
+    this.physical = next;
+  }
+
+  applyAssignedLayers(layers: Partial<Record<MovingLinkId, number>>, enablePhysical = true): void {
+    this.updatePhysical((p) => {
+      if (enablePhysical) p.enabled = true;
+      p.links = p.links ?? {};
+      for (const [k, layer] of Object.entries(layers)) {
+        if (layer === undefined) continue;
+        const lid = k as MovingLinkId;
+        p.links[lid] = { ...(p.links[lid] ?? { layer: 1 }), layer };
+      }
+    });
+  }
+
+  autoAssignPhysicalLayers(): void {
+    const res = autoAssignLayers(this.mechanism, this.physicalNormalized);
+    this.applyAssignedLayers(res.layers, true);
+    this.showNotice(
+      `Auto-assigned links across ${res.layerCount} layer${res.layerCount === 1 ? '' : 's'}`,
+      'success',
+    );
+  }
+
+  applyEstimatedInertias(): void {
+    const estimated = estimateLinkMassProperties(this.mechanism, this.physicalNormalized);
+    this.loads = {
+      ...this.loads,
+      inertiaEnabled: true,
+      linkInertias: {
+        ...this.loads.linkInertias,
+        ...estimated,
+      },
+    };
+    this.showNotice(
+      `Estimated mass & inertia for ${Object.keys(estimated).length} links from physical outlines`,
+      'success',
+    );
+  }
+
+  addGroundPlateVertex(pt: Vec2): void {
+    this.updatePhysical((p) => {
+      p.enabled = true;
+      const cur = p.groundPlate ? [...p.groundPlate] : [];
+      cur.push([pt[0], pt[1]]);
+      p.groundPlate = cur;
+    });
+  }
+
+  clearGroundPlate(): void {
+    this.updatePhysical((p) => {
+      p.groundPlate = null;
+    });
+    this.editingGroundPlate = false;
   }
 
   undo(): void {
@@ -922,3 +1024,5 @@ class StudioStore {
 export const studio = new StudioStore();
 inverse.sessionLoadsProvider = () => JSON.parse(JSON.stringify(studio.loads));
 inverse.sessionRpmProvider = () => studio.rpm;
+inverse.sessionPhysicalProvider = () =>
+  studio.physical.enabled ? JSON.parse(JSON.stringify(studio.physicalNormalized)) : null;

@@ -5,8 +5,10 @@ import type {
   GroundPivotId,
   MechanismConfig,
   MechanismType,
+  MovingLinkId,
   PivotConstraint,
   SessionLoads,
+  SessionPhysical,
   TargetPath,
   Vec2,
 } from '@linkage-studio/core';
@@ -56,6 +58,10 @@ export interface SynthesisConstraints {
   maxPeakTorqueNm?: number | null;
   /** Soft: optional maximum peak trace-point acceleration in mm/s² (null = disabled) */
   maxPeakAccelMmS2?: number | null;
+  /** Hard: require no same-layer interference / pin pass-through (with auto-layered stack) */
+  noInterference?: boolean;
+  /** Hard: minimum clearance between same-layer outlines in mm (null = disabled) */
+  minClearanceMm?: number | null;
 }
 
 export interface ConstraintWarning {
@@ -99,6 +105,12 @@ export interface SynthesisCandidate {
   peakTorqueNm?: number;
   /** Peak trace-point acceleration in mm/s² (when dynamic constraints are active) */
   peakAccelMmS2?: number;
+  /** Minimum stacking layers required by graph colouring (when physical geometry / constraints active) */
+  layersRequired?: number;
+  /** Auto-assigned moving link layers */
+  assignedLayers?: Partial<Record<MovingLinkId, number>>;
+  /** Minimum physical clearance over the cycle in mm */
+  minClearanceMm?: number;
   cognates?: CandidateCognate[];
 }
 
@@ -118,6 +130,8 @@ export interface SynthesisOptions {
   loads?: SessionLoads;
   /** Crank speed in rpm used when dynamic soft constraints are active */
   rpm?: number;
+  /** Physical geometry settings used when physical constraints or envelope checks are active */
+  physical?: SessionPhysical | null;
 }
 
 export interface SynthesisProgress {
@@ -155,6 +169,8 @@ export function defaultSynthesisConstraints(): SynthesisConstraints {
     pivotConstraints: {},
     maxPeakTorqueNm: null,
     maxPeakAccelMmS2: null,
+    noInterference: false,
+    minClearanceMm: null,
   };
 }
 

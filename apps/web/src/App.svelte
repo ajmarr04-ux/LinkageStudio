@@ -31,12 +31,13 @@
     document.documentElement.setAttribute('data-theme', studio.theme);
   });
 
-  // Debounced autosave to localStorage on every mechanism, unit, loads, rpm, target, or constraint change
+  // Debounced autosave to localStorage on every mechanism, unit, loads, rpm, physical, target, or constraint change
   $effect(() => {
     void studio.mechanism;
     void studio.unit;
     void studio.loads;
     void studio.rpm;
+    void studio.physical;
     void inverse.target;
     void inverse.constraints;
     if (!hydrated) return;
@@ -102,7 +103,7 @@
     return true;
   }
 
-  const FORWARD_TABS = ['parameters', 'diagnostics', 'analysis'] as const;
+  const FORWARD_TABS = ['parameters', 'diagnostics', 'analysis', 'physical'] as const;
 
   function handleForwardTabKeydown(e: KeyboardEvent) {
     if (
@@ -281,6 +282,21 @@
         >
           Analysis
         </button>
+        <button
+          type="button"
+          role="tab"
+          id="tab-physical"
+          aria-selected={studio.activeTab === 'physical'}
+          aria-controls="forward-tabpanel"
+          tabindex={studio.activeTab === 'physical' ? 0 : -1}
+          class:active={studio.activeTab === 'physical'}
+          onclick={() => (studio.activeTab = 'physical')}
+        >
+          Physical
+          {#if studio.physicalReport && (studio.physicalReport.hasInterference || studio.physicalReport.clearanceWarning)}
+            <span class="tab-dot" title="Physical interference or clearance warning" aria-hidden="true"></span>
+          {/if}
+        </button>
       </div>
 
       {#if forwardTargetError}
@@ -311,9 +327,13 @@
           <ParametersPanel />
         {:else if studio.activeTab === 'diagnostics'}
           <DiagnosticsPanel />
-        {:else}
+        {:else if studio.activeTab === 'analysis'}
           {#await import('./lib/components/AnalysisPanel.svelte') then { default: AnalysisPanel }}
             <AnalysisPanel />
+          {/await}
+        {:else}
+          {#await import('./lib/components/PhysicalPanel.svelte') then { default: PhysicalPanel }}
+            <PhysicalPanel />
           {/await}
         {/if}
       </div>

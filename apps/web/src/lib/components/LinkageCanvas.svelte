@@ -26,6 +26,7 @@
     type BoxHandle,
   } from '../canvas/inverseOverlay.js';
   import { renderAnalysisOverlay } from '../canvas/analysisOverlay.js';
+  import { renderPhysicalOverlay } from '../canvas/physicalOverlay.js';
 
   let containerEl: HTMLElement | undefined = $state();
   let canvasEl: HTMLCanvasElement | undefined = $state();
@@ -111,7 +112,9 @@
       sweep: activeSweep,
       footprint:
         studio.mode === 'forward'
-          ? studio.diagnostics.footprint
+          ? (studio.physical.enabled && studio.physicalReport?.envelope
+              ? studio.physicalReport.envelope
+              : studio.diagnostics.footprint)
           : (inverse.selectedCandidate?.footprint ?? null),
       locks: studio.locks,
       unit: studio.unit,
@@ -126,6 +129,14 @@
     });
 
     if (studio.mode === 'forward') {
+      if (studio.physical.enabled) {
+        renderPhysicalOverlay(ctx, width, height, camera, {
+          physical: studio.physicalNormalized,
+          posePhysical: studio.posePhysical,
+          editingGroundPlate: studio.editingGroundPlate,
+          theme: studio.theme,
+        });
+      }
       renderAnalysisOverlay(ctx, width, height, camera, {
         mechanism: activeMech,
         pose: activePose,
@@ -228,6 +239,9 @@
     void studio.showVelocityVectors;
     void studio.velocityScale;
     void studio.poseDerivatives;
+    void studio.physical;
+    void studio.posePhysical;
+    void studio.editingGroundPlate;
     void inverse.target;
     void inverse.resampledTarget;
     void inverse.freehandDraft;
@@ -334,6 +348,15 @@
       return;
     }
     if (e.button !== 0) return;
+
+    if (studio.mode === 'forward' && studio.editingGroundPlate) {
+      const [wx, wy] = screenToWorld(camera, sx, sy, width, height);
+      const pitch = studio.gridPitchMm;
+      const px = studio.gridSnap ? Math.round(wx / pitch) * pitch : wx;
+      const py = studio.gridSnap ? Math.round(wy / pitch) * pitch : wy;
+      studio.addGroundPlateVertex([Number(px.toFixed(2)), Number(py.toFixed(2))]);
+      return;
+    }
 
     if (studio.mode === 'inverse') {
       const [wx, wy] = screenToWorld(camera, sx, sy, width, height);

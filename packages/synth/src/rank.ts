@@ -1,12 +1,17 @@
 import {
+  analyzePhysicalCycle,
+  autoAssignLayers,
   computeCognates,
+  defaultSessionPhysical,
   evaluateMechanismAgainstTarget,
   radToDeg,
   transformMechanism,
   type Branch,
   type FourBarParams,
   type MechanismConfig,
+  type MovingLinkId,
   type ResampledTarget,
+  type SessionPhysical,
   type TargetPlacement,
 } from '@linkage-studio/core';
 import {
@@ -288,6 +293,45 @@ export function finalizeCandidate(
   const rmsPercent = (rmsMm / target.diagonal) * 100;
   const deviations = detailed.error?.deviations ? Array.from(detailed.error.deviations) : [];
 
+  let physicalMeta: {
+    layersRequired?: number;
+    assignedLayers?: Partial<Record<MovingLinkId, number>>;
+    minClearanceMm?: number;
+  } = {};
+  if (evaluator.hasPhysicalConstraints || evaluator.physical?.enabled) {
+    const reqClearance =
+      constraints.minClearanceMm !== null && constraints.minClearanceMm !== undefined
+        ? constraints.minClearanceMm
+        : (evaluator.physical?.minClearanceMm ?? 1);
+    const basePhys: SessionPhysical = {
+      ...(evaluator.physical ?? defaultSessionPhysical(mech.type)),
+      enabled: true,
+      minClearanceMm: reqClearance,
+    };
+    const assigned = autoAssignLayers(mech, basePhys, {
+      numSamples: 120,
+      minClearanceMm: reqClearance,
+    });
+    const stacked: SessionPhysical = {
+      ...basePhys,
+      links: Object.fromEntries(
+        Object.entries(assigned.layers).map(([k, layer]) => [
+          k,
+          { ...(basePhys.links?.[k as MovingLinkId] ?? {}), layer: layer! },
+        ]),
+      ),
+    };
+    const rep = analyzePhysicalCycle(mech, stacked, {
+      numSamples: 120,
+      refineContacts: false,
+    });
+    physicalMeta = {
+      layersRequired: assigned.layerCount,
+      assignedLayers: assigned.layers,
+      ...(Number.isFinite(rep.minClearanceMm) ? { minClearanceMm: rep.minClearanceMm } : {}),
+    };
+  }
+
   return {
     id: `${mechType}-${index + 1}`,
     mechanismType: mechType,
@@ -310,6 +354,7 @@ export function finalizeCandidate(
     ...(evaluator.hasDynamicConstraints
       ? { peakTorqueNm: finalFit.peakTorqueNm, peakAccelMmS2: finalFit.peakAccelMmS2 }
       : {}),
+    ...physicalMeta,
     ...(includeCognates && mech.type === 'fourbar'
       ? { cognates: evaluateCandidateCognates(mech.params, evaluator, constraints) }
       : {}),

@@ -165,6 +165,12 @@
                 {#if cand.precisionMaxMm !== undefined}
                   <span>Prec max: {cand.precisionMaxMm.toFixed(3)} mm</span>
                 {/if}
+                {#if cand.layersRequired !== undefined}
+                  <span>Layers: <strong>{cand.layersRequired}</strong></span>
+                {/if}
+                {#if cand.minClearanceMm !== undefined}
+                  <span>Min clr: {cand.minClearanceMm.toFixed(2)} mm</span>
+                {/if}
               </div>
 
               {#if cand.softViolations.length > 0}
@@ -181,7 +187,12 @@
             <button
               type="button"
               class="btn-open-forward"
-              onclick={() => studio.loadMechanismFromSynthesis(cand.mechanism)}
+              onclick={() => {
+                studio.loadMechanismFromSynthesis(cand.mechanism);
+                if (cand.assignedLayers) {
+                  studio.applyAssignedLayers(cand.assignedLayers, true);
+                }
+              }}
             >
               Open in Forward Mode
             </button>

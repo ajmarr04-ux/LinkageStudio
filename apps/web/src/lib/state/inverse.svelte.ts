@@ -18,6 +18,7 @@ import {
   type ResampledTarget,
   type SessionConstraints,
   type SessionLoads,
+  type SessionPhysical,
   type SessionPivotConstraint,
   type SessionTarget,
   type TargetPath,
@@ -107,6 +108,7 @@ class InverseStore {
   targetTool = $state<CanvasTargetTool>('spline');
   sessionLoadsProvider: (() => SessionLoads) | null = null;
   sessionRpmProvider: (() => number) | null = null;
+  sessionPhysicalProvider: (() => SessionPhysical | null) | null = null;
   target = $state<TargetPath | null>(makeSplineTarget(defaultOvalControlPoints(), true));
   freehandDraft = $state<Vec2[]>([]);
   constraints = $state<SynthesisConstraints>(defaultSynthesisConstraints());
@@ -644,6 +646,7 @@ class InverseStore {
           mechanismTypes: types,
           ...(this.sessionLoadsProvider ? { loads: this.sessionLoadsProvider() } : {}),
           ...(this.sessionRpmProvider ? { rpm: this.sessionRpmProvider() } : {}),
+          ...(this.sessionPhysicalProvider ? { physical: this.sessionPhysicalProvider() } : {}),
         },
         (prog) => {
           this.stage = prog.stage;
@@ -706,6 +709,7 @@ class InverseStore {
         snapshotConstraints,
         this.sessionLoadsProvider ? this.sessionLoadsProvider() : undefined,
         this.sessionRpmProvider ? this.sessionRpmProvider() : undefined,
+        this.sessionPhysicalProvider ? this.sessionPhysicalProvider() : undefined,
       );
       this.candidates = [
         res.candidate,
@@ -819,6 +823,10 @@ class InverseStore {
       ...(this.constraints.maxPeakAccelMmS2 !== null && this.constraints.maxPeakAccelMmS2 !== undefined
         ? { maxPeakAccelMmS2: this.constraints.maxPeakAccelMmS2 }
         : {}),
+      ...(this.constraints.noInterference ? { noInterference: true } : {}),
+      ...(this.constraints.minClearanceMm !== null && this.constraints.minClearanceMm !== undefined
+        ? { minClearanceMm: this.constraints.minClearanceMm }
+        : {}),
     };
   }
 
@@ -879,6 +887,8 @@ class InverseStore {
         pivotConstraints: pcIn,
         maxPeakTorqueNm: constraints.maxPeakTorqueNm ?? null,
         maxPeakAccelMmS2: constraints.maxPeakAccelMmS2 ?? null,
+        noInterference: constraints.noInterference ?? false,
+        minClearanceMm: constraints.minClearanceMm ?? null,
       };
     }
   }

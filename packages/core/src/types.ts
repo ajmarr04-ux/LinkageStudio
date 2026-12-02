@@ -743,11 +743,125 @@ export interface SessionMechanismV2 {
   graph: MechanismGraph;
 }
 
+export interface PhysicalJointOverride {
+  pinDiameterMm?: number;
+  bossDiameterMm?: number;
+}
+
+export interface PhysicalLinkConfig {
+  /** Integer depth layer (0 = ground plane by default, 1+ = stacked plates) */
+  layer: number;
+  /** Bar width in mm (defaults to SessionPhysical.defaultBarWidthMm or 12) */
+  barWidthMm?: number;
+  /** Corner fillet / boss rounding radius for ternary links in mm (defaults to bossDiameterMm / 2) */
+  filletRadiusMm?: number;
+  /** Link plate thickness in mm (for mass/inertia estimation) */
+  thicknessMm?: number;
+  /** Material density in kg/m³ (for mass/inertia estimation) */
+  densityKgM3?: number;
+}
+
 export interface SessionPhysical {
   enabled?: boolean;
   pinDiameterMm: number;
   bossDiameterMm: number;
+  defaultBarWidthMm?: number;
+  defaultThicknessMm?: number;
+  defaultDensityKgM3?: number;
   minClearanceMm: number;
+  groundLayer?: number;
+  /** Optional user-drawn mounting-plate polygon on groundLayer (world mm) */
+  groundPlate?: Vec2[] | null;
+  jointOverrides?: Partial<Record<MechanismJointId, PhysicalJointOverride>>;
+  links?: Partial<Record<MovingLinkId, PhysicalLinkConfig>>;
+}
+
+export type PhysicalShapeKind = 'stadium' | 'roundedPolygon' | 'orientedBox';
+
+export interface PhysicalBossCircle {
+  jointId: MechanismJointId;
+  center: Vec2;
+  pinRadiusMm: number;
+  bossRadiusMm: number;
+}
+
+export interface PhysicalLinkOutline {
+  linkId: MovingLinkId | 'groundPlate';
+  label: string;
+  layer: number;
+  kind: PhysicalShapeKind;
+  /** Primary joint IDs belonging to this link */
+  jointIds: MechanismJointId[];
+  /** For 'stadium': segment endpoints [p1, p2] and half-width radius */
+  segA?: Vec2;
+  segB?: Vec2;
+  /** Half-width for stadium, or rounding radius for roundedPolygon */
+  radiusMm: number;
+  /** For 'roundedPolygon' or 'orientedBox': CCW convex polygon vertices (core before rounding) */
+  vertices?: Vec2[];
+  /** Endpoint/pivot bosses belonging to this link */
+  bosses: PhysicalBossCircle[];
+  /** Tight axis-aligned bounding box of the full outline (including bosses & rounding) */
+  aabb: Bounds2D;
+}
+
+export type InterferenceKind = 'link-link' | 'pin-link' | 'ground-plate';
+
+export interface PoseInterferenceItem {
+  kind: InterferenceKind;
+  entityA: string;
+  entityB: string;
+  layer: number;
+  /** Positive penetration depth in mm (0 if just touching) */
+  penetrationMm: number;
+  /** Representative contact point in world mm */
+  contactPoint: Vec2;
+}
+
+export interface PoseClearanceInfo {
+  /** Minimum signed clearance in mm (< 0 means penetration) */
+  minClearanceMm: number;
+  entityA: string;
+  entityB: string;
+  layer: number;
+  pointA: Vec2;
+  pointB: Vec2;
+  belowThreshold: boolean;
+}
+
+export interface PosePhysicalCheck {
+  hasInterference: boolean;
+  items: PoseInterferenceItem[];
+  clearance: PoseClearanceInfo | null;
+  outlines: PhysicalLinkOutline[];
+  pinSpans: Record<string, [number, number]>;
+}
+
+export interface CycleInterferenceEvent {
+  kind: InterferenceKind;
+  entityA: string;
+  entityB: string;
+  layer: number;
+  maxPenetrationMm: number;
+  /** Crank angle (rad) or actuator stroke (mm) ranges where contact occurs */
+  ranges: AngleRange[];
+}
+
+export interface PhysicalCycleReport {
+  hasInterference: boolean;
+  events: CycleInterferenceEvent[];
+  minClearanceMm: number;
+  minClearanceTheta: number;
+  minClearancePair: [string, string] | null;
+  clearanceWarning: boolean;
+  /** Swept bounding box of all physical outlines over the assembled cycle */
+  envelope: Bounds2D | null;
+  pinSpans: Record<string, [number, number]>;
+  /** 1 if any interference occurs at sample i, 0 otherwise */
+  collidingSamples: Uint8Array;
+  sampleCount: number;
+  thetas: Float64Array;
+  elapsedMs: number;
 }
 
 export type CrankDirection = 'either' | 'ccw' | 'cw';
@@ -782,6 +896,10 @@ export interface SessionConstraints {
   maxPeakTorqueNm?: number | null;
   /** Soft constraint: peak trace-point acceleration limit in mm/s² (null = disabled) */
   maxPeakAccelMmS2?: number | null;
+  /** Hard constraint: require no same-layer interference / pin pass-through */
+  noInterference?: boolean;
+  /** Hard constraint: minimum clearance between same-layer outlines in mm (null = disabled) */
+  minClearanceMm?: number | null;
 }
 
 export type MovingLinkId =

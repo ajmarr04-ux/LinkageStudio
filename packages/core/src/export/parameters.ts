@@ -1,4 +1,6 @@
-import type { MechanismConfig, Unit } from '../types.js';
+import { getLinkBarWidth, getLinkLayer, getLinkThickness } from '../physical.js';
+import { getMechanismTopology } from '../plan.js';
+import type { MechanismConfig, MovingLinkId, SessionPhysical, Unit } from '../types.js';
 import { mmToDisplay, radToDeg } from '../units.js';
 
 export interface NamedParameter {
@@ -20,6 +22,7 @@ function roundParam(n: number, decimals: number): number {
 export function getNamedMechanismParameters(
   mechanism: MechanismConfig,
   unit: Unit = 'mm',
+  physical?: SessionPhysical | null,
 ): NamedParameter[] {
   const dec = unit === 'in' ? 5 : 4;
   const len = (mm: number) => roundParam(mmToDisplay(mm, unit), dec);
@@ -198,6 +201,39 @@ export function getNamedMechanismParameters(
     );
   }
 
+  if (physical?.enabled) {
+    rows.push(
+      { name: 'D_pin', value: len(physical.pinDiameterMm), unit, description: 'Default joint pin diameter' },
+      { name: 'D_boss', value: len(physical.bossDiameterMm), unit, description: 'Default joint boss outer diameter' },
+      { name: 'min_clearance', value: len(physical.minClearanceMm), unit, description: 'Minimum required clearance' },
+    );
+    const topo = getMechanismTopology(mechanism.type);
+    for (const link of topo.links) {
+      if (link.group === 'ground') continue;
+      const lid = link.group as MovingLinkId;
+      rows.push(
+        {
+          name: `W_${lid}`,
+          value: len(getLinkBarWidth(physical, lid)),
+          unit,
+          description: `${link.label} bar width`,
+        },
+        {
+          name: `T_${lid}`,
+          value: len(getLinkThickness(physical, lid)),
+          unit,
+          description: `${link.label} plate thickness`,
+        },
+        {
+          name: `layer_${lid}`,
+          value: getLinkLayer(physical, lid),
+          unit: '1',
+          description: `${link.label} stack layer index`,
+        },
+      );
+    }
+  }
+
   return rows;
 }
 
@@ -208,8 +244,9 @@ export function getNamedMechanismParameters(
 export function exportParametersSolidWorks(
   mechanism: MechanismConfig,
   unit: Unit = 'mm',
+  physical?: SessionPhysical | null,
 ): string {
-  const params = getNamedMechanismParameters(mechanism, unit);
+  const params = getNamedMechanismParameters(mechanism, unit, physical);
   const lines = params.map((p) => {
     const unitSuffix = p.unit === 'mm' || p.unit === 'in' || p.unit === 'deg' ? p.unit : '';
     return `"${p.name}" = ${p.value}${unitSuffix} '${p.description}`;
@@ -223,8 +260,9 @@ export function exportParametersSolidWorks(
 export function exportParametersCSV(
   mechanism: MechanismConfig,
   unit: Unit = 'mm',
+  physical?: SessionPhysical | null,
 ): string {
-  const params = getNamedMechanismParameters(mechanism, unit);
+  const params = getNamedMechanismParameters(mechanism, unit, physical);
   const lines = ['name,value,unit,description'];
   for (const p of params) {
     const desc = p.description.includes(',') ? `"${p.description}"` : p.description;

@@ -307,6 +307,7 @@ export class SynthesisWorkerPool {
           constraints,
           loads: options.loads,
           rpm: options.rpm,
+          physical: options.physical,
           seed: (options.seed + assign.workerIdx * 1013904223) >>> 0,
           searchBudgetMs,
           maxEvaluations: options.maxEvaluations,
@@ -357,6 +358,7 @@ export class SynthesisWorkerPool {
             constraints,
             loads: options.loads,
             rpm: options.rpm,
+            physical: options.physical,
             rawList: topForPolish.map((r) => ({ x: r.x, branches: [...r.branches] })),
           };
           w.postMessage(msg);
@@ -408,6 +410,7 @@ export class SynthesisWorkerPool {
     constraints: SynthesisConstraints,
     loads?: SynthesisOptions['loads'],
     rpm?: number,
+    physical?: SynthesisOptions['physical'],
   ): Promise<{ candidate: SynthesisCandidate; evaluations: number; elapsedMs: number }> {
     const runId = ++this.runCounter;
     const w = this.ensureWorkers(1)[0]!;
@@ -436,6 +439,7 @@ export class SynthesisWorkerPool {
         constraints,
         loads,
         rpm,
+        physical,
       };
       w.postMessage(msg);
     });

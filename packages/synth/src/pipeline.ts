@@ -87,6 +87,7 @@ export function runMechanismSynthesis(
     target,
     options.loads,
     options.rpm,
+    options.physical,
   );
 
   const dim = dimForMechanismType(mechanismType);
@@ -262,6 +263,7 @@ export function refineCurrentMechanism(
   constraints: SynthesisConstraints,
   loads?: SynthesisOptions['loads'],
   rpm?: number,
+  physical?: SynthesisOptions['physical'],
 ): { candidate: SynthesisCandidate; evaluations: number; elapsedMs: number } {
   const startTime = performance.now();
   const resampled = preprocessTargetForSynthesis(target);
@@ -275,6 +277,7 @@ export function refineCurrentMechanism(
     target,
     loads,
     rpm,
+    physical,
   );
 
   const startVec = mechanismToVector(currentMech);

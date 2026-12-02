@@ -15,3 +15,4 @@ export * from './import/index.js';
 export * from './atlasFormat.js';
 export * from './derivatives.js';
 export * from './kinetics.js';
+export * from './physical.js';

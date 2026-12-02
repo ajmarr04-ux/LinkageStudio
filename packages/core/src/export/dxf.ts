@@ -1,11 +1,25 @@
 import { getMechanismTopology } from '../plan.js';
-import type { MechanismConfig, MechanismPose, MechanismSweepResult } from '../types.js';
+import {
+  buildPoseOutlines,
+  computePinSpans,
+  getJointPinRadius,
+  sampleOutlinePolygon,
+} from '../physical.js';
+import type {
+  MechanismConfig,
+  MechanismJointId,
+  MechanismPose,
+  MechanismSweepResult,
+  SessionPhysical,
+} from '../types.js';
 
 export interface DXFExportOptions {
   /** Radius of pivot marker circles in mm (default 2) */
   pivotRadiusMm?: number;
   /** Optional target path to export on the TARGET layer */
   target?: { points: Array<[number, number]>; closed: boolean } | null;
+  /** Optional physical geometry config; when enabled, exports per-layer outlines and true pin holes */
+  physical?: SessionPhysical | null;
 }
 
 function fmt(n: number): string {
@@ -71,9 +85,13 @@ function addPolyline(
   pushPair(out, 8, layer);
 }
 
+const LAYER_DXF_COLORS = [8, 5, 3, 6, 4, 2, 1];
+
 /**
  * Export the mechanism and trace curve as AutoCAD R12 ASCII DXF (1 unit = 1 mm).
  * Layers: LINKS (lines), PIVOTS (circles), CURVE (polylines), TARGET (reserved).
+ * When physical geometry is enabled, adds LAYER_0..N containing laser-cuttable link outlines
+ * and true pin-diameter circles on each stack level.
  */
 export function exportMechanismDXF(
   mechanism: MechanismConfig,
@@ -83,6 +101,15 @@ export function exportMechanismDXF(
 ): string {
   const topo = getMechanismTopology(mechanism.type);
   const pivotR = options.pivotRadiusMm ?? 2;
+  const physical = options.physical?.enabled ? options.physical : null;
+  const outlines = physical ? buildPoseOutlines(mechanism, pose, physical) : [];
+  const stackLayers = new Set<number>();
+  if (physical) {
+    stackLayers.add(physical.groundLayer ?? 0);
+    for (const o of outlines) stackLayers.add(o.layer);
+  }
+  const sortedLayers = [...stackLayers].sort((a, b) => a - b);
+
   const out: string[] = [];
 
   // HEADER section (AC1009 = AutoCAD R12)
@@ -99,11 +126,15 @@ export function exportMechanismDXF(
   pushPair(out, 2, 'TABLES');
   pushPair(out, 0, 'TABLE');
   pushPair(out, 2, 'LAYER');
-  pushPair(out, 70, 4);
+  pushPair(out, 70, 4 + sortedLayers.length);
   addLayer(out, 'LINKS', 7); // white/black
   addLayer(out, 'PIVOTS', 5); // blue
   addLayer(out, 'CURVE', 1); // red
   addLayer(out, 'TARGET', 3); // green
+  for (let i = 0; i < sortedLayers.length; i++) {
+    const lvl = sortedLayers[i]!;
+    addLayer(out, `LAYER_${lvl}`, LAYER_DXF_COLORS[Math.abs(lvl) % LAYER_DXF_COLORS.length]!);
+  }
   pushPair(out, 0, 'ENDTAB');
   pushPair(out, 0, 'ENDSEC');
 
@@ -136,7 +167,41 @@ export function exportMechanismDXF(
   for (const jid of topo.allJoints) {
     const pt = pose.joints[jid];
     if (!pt || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) continue;
-    addCircle(out, 'PIVOTS', pt[0], pt[1], pivotR);
+    const r = physical ? getJointPinRadius(physical, jid) : pivotR;
+    addCircle(out, 'PIVOTS', pt[0], pt[1], r);
+  }
+
+  // 2b. Physical stack layers: true link outlines + pin-diameter holes per stack level
+  if (physical) {
+    const emittedPins = new Set<string>();
+    for (const outline of outlines) {
+      const layerName = `LAYER_${outline.layer}`;
+      const poly = sampleOutlinePolygon(outline, 20);
+      if (poly.length >= 3) {
+        addPolyline(out, layerName, poly, true);
+      }
+      for (const boss of outline.bosses) {
+        const pinKey = `${outline.layer}:${boss.jointId}`;
+        if (!emittedPins.has(pinKey)) {
+          emittedPins.add(pinKey);
+          addCircle(out, layerName, boss.center[0], boss.center[1], boss.pinRadiusMm);
+        }
+      }
+    }
+
+    // Ground pivot bosses & pin holes on groundLayer (when no ground plate covers them)
+    const groundLayer = physical.groundLayer ?? 0;
+    const groundLayerName = `LAYER_${groundLayer}`;
+    const pinSpans = computePinSpans(mechanism.type, physical);
+    for (const gj of topo.groundJoints) {
+      const pt = pose.joints[gj];
+      if (!pt || !Number.isFinite(pt[0])) continue;
+      const pinKey = `${groundLayer}:${gj}`;
+      if (!emittedPins.has(pinKey) && pinSpans[gj]) {
+        emittedPins.add(pinKey);
+        addCircle(out, groundLayerName, pt[0], pt[1], getJointPinRadius(physical, gj as MechanismJointId));
+      }
+    }
   }
 
   // 3. CURVE: polyline per continuous assembled segment

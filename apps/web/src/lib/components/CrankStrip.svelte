@@ -57,6 +57,27 @@
     }));
   });
 
+  const interferenceSegments = $derived.by(() => {
+    const segs: Array<{ left: number; width: number }> = [];
+    const rep = studio.physicalReport;
+    if (!studio.physical.enabled || !rep || !rep.hasInterference) return segs;
+    const span = isActuator ? Math.max(1e-6, actBounds[1] - actBounds[0]) : TWO_PI;
+    const base = isActuator ? actBounds[0] : 0;
+    for (const ev of rep.events) {
+      for (const r of ev.ranges) {
+        const s = ((r.start - base) / span) * 100;
+        const e = ((r.end - base) / span) * 100;
+        if (e <= 100) {
+          segs.push({ left: Math.max(0, s), width: Math.max(0.6, e - s) });
+        } else {
+          segs.push({ left: Math.max(0, s), width: 100 - s });
+          if (!isActuator) segs.push({ left: 0, width: e - 100 });
+        }
+      }
+    }
+    return segs;
+  });
+
   const timingPinPercents = $derived.by(() => {
     const pins: Array<{ pct: number; deg: number }> = [];
     if (isActuator) return pins;
@@ -145,6 +166,13 @@
             title={seg.failedDyad === 2
               ? 'Loop 2 unassembled range'
               : 'Loop 1 unassembled range'}
+          ></div>
+        {/each}
+        {#each interferenceSegments as seg, idx (idx)}
+          <div
+            class="track-interference"
+            style="left: {seg.left}%; width: {seg.width}%"
+            title="Physical interference range"
           ></div>
         {/each}
         {#each deadPointPercents as dp, idx (idx)}
@@ -290,6 +318,13 @@
       rgba(180, 83, 9, 0.12) 4px,
       rgba(180, 83, 9, 0.12) 8px
     );
+  }
+
+  .track-interference {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: rgba(220, 38, 38, 0.52);
   }
 
   .track-deadpoint {

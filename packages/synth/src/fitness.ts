@@ -1,6 +1,9 @@
 import {
+  analyzePhysicalCycle,
+  autoAssignLayers,
   createErrorScratch,
   defaultSessionLoads,
+  defaultSessionPhysical,
   degToRad,
   evaluateClosedCurveError,
   evaluateKineticsSweep,
@@ -22,9 +25,11 @@ import {
   type Branch,
   type ErrorScratch,
   type FastFourBarSweepOut,
+  type MechanismConfig,
   type MechanismType,
   type ResampledTarget,
   type SessionLoads,
+  type SessionPhysical,
   type TargetPath,
   type TargetPlacement,
   type TimedPin,
@@ -88,7 +93,10 @@ export class MechanismEvaluator {
   readonly constraints: SynthesisConstraints;
   readonly loads: SessionLoads;
   readonly rpm: number;
+  readonly physical: SessionPhysical | null;
   readonly hasDynamicConstraints: boolean;
+  readonly hasPhysicalConstraints: boolean;
+  readonly physicalPadMm: number;
   readonly scratch: ErrorScratch;
   readonly timedPins: TimedPin[];
   readonly precisionPoints: Array<{ x: number; y: number }>;
@@ -106,6 +114,7 @@ export class MechanismEvaluator {
     rawTarget: TargetPath | null = null,
     loads?: SessionLoads | null,
     rpm = 30,
+    physical?: SessionPhysical | null,
   ) {
     this.mechanismType = mechanismType;
     this.dim = dimForMechanismType(mechanismType);
@@ -115,9 +124,17 @@ export class MechanismEvaluator {
     this.constraints = constraints;
     this.loads = loads ?? defaultSessionLoads();
     this.rpm = Number.isFinite(rpm) ? rpm : 30;
+    this.physical = physical ?? null;
     this.hasDynamicConstraints =
       (constraints.maxPeakTorqueNm !== null && constraints.maxPeakTorqueNm !== undefined) ||
       (constraints.maxPeakAccelMmS2 !== null && constraints.maxPeakAccelMmS2 !== undefined);
+    this.hasPhysicalConstraints = Boolean(
+      constraints.noInterference ||
+        (constraints.minClearanceMm !== null && constraints.minClearanceMm !== undefined),
+    );
+    this.physicalPadMm = this.physical?.enabled
+      ? Math.max(this.physical.bossDiameterMm * 0.5, (this.physical.defaultBarWidthMm ?? 12) * 0.5)
+      : 0;
     this.scratch = createErrorScratch(Math.max(128, target.n), sweepSamples);
     this.timedPins = rawTarget ? extractTimedPins(rawTarget) : [];
     this.precisionPoints = rawTarget?.precision
@@ -374,13 +391,14 @@ export class MechanismEvaluator {
       return;
     }
 
-    // 3. Full-cycle bounding box check
+    // 3. Full-cycle bounding box check (padded by physical outline radius when enabled)
     if (box !== null) {
+      const pad = this.physicalPadMm;
       violation += computeBoxViolation(
-        this.sweepOut.minX,
-        this.sweepOut.maxX,
-        this.sweepOut.minY,
-        this.sweepOut.maxY,
+        this.sweepOut.minX - pad,
+        this.sweepOut.maxX + pad,
+        this.sweepOut.minY - pad,
+        this.sweepOut.maxY + pad,
         box,
       );
     }
@@ -531,6 +549,11 @@ export class MechanismEvaluator {
       }
     }
 
+    if (this.hasPhysicalConstraints && violation < 50) {
+      const mech = vectorToMechanism(type, v, branches, theta0Rad);
+      violation += this.evaluatePhysicalViolation(mech);
+    }
+
     out.feasible = violation <= 1e-9;
     out.violation = violation;
     out.rmsMm = rmsMm;
@@ -547,6 +570,51 @@ export class MechanismEvaluator {
     out.precisionMaxMm = precisionMaxMm;
     out.peakTorqueNm = peakTorqueNm;
     out.peakAccelMmS2 = peakAccelMmS2;
+  }
+
+  private evaluatePhysicalViolation(mech: MechanismConfig): number {
+    const c = this.constraints;
+    const reqClearance =
+      c.minClearanceMm !== null && c.minClearanceMm !== undefined
+        ? c.minClearanceMm
+        : (this.physical?.minClearanceMm ?? 1);
+    const basePhys: SessionPhysical = {
+      ...(this.physical ?? defaultSessionPhysical(mech.type)),
+      enabled: true,
+      minClearanceMm: reqClearance,
+    };
+    const assigned = autoAssignLayers(mech, basePhys, {
+      numSamples: 48,
+      minClearanceMm: reqClearance,
+    });
+    const stacked: SessionPhysical = {
+      ...basePhys,
+      links: Object.fromEntries(
+        Object.entries(assigned.layers).map(([k, layer]) => [
+          k,
+          { ...(basePhys.links?.[k as keyof typeof basePhys.links] ?? {}), layer: layer! },
+        ]),
+      ),
+    };
+    const report = analyzePhysicalCycle(mech, stacked, {
+      numSamples: 48,
+      refineContacts: false,
+    });
+    let viol = 0;
+    if (c.noInterference && report.hasInterference) {
+      let pen = 0;
+      for (const ev of report.events) pen += ev.maxPenetrationMm;
+      viol += Math.max(0.5, pen);
+    }
+    if (
+      c.minClearanceMm !== null &&
+      c.minClearanceMm !== undefined &&
+      Number.isFinite(report.minClearanceMm) &&
+      report.minClearanceMm < c.minClearanceMm - 1e-6
+    ) {
+      viol += c.minClearanceMm - report.minClearanceMm;
+    }
+    return viol;
   }
 
   /**
@@ -767,6 +835,10 @@ export class MechanismEvaluator {
         softPenalty +=
           ((peakAccelMmS2 - c.maxPeakAccelMmS2) / Math.max(c.maxPeakAccelMmS2, 1)) * 20;
       }
+    }
+
+    if (this.hasPhysicalConstraints && fullyAssembled && violation < 50) {
+      violation += this.evaluatePhysicalViolation(mech);
     }
 
     out.feasible = violation <= 1e-9 && Number.isFinite(rmsMm) && rmsMm < 1e5;
