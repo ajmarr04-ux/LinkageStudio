@@ -2,6 +2,10 @@ import type { Unit } from './types.js';
 
 export const MM_PER_INCH = 25.4;
 export const TWO_PI = Math.PI * 2;
+export const N_PER_LBF = 4.4482216152605;
+export const NM_PER_IN_LBF = 0.1129848290276167;
+export const KG_PER_LBM = 0.45359237;
+export const G_STANDARD = 9.80665;
 
 export function degToRad(deg: number): number {
   return (deg * Math.PI) / 180;
@@ -9,6 +13,14 @@ export function degToRad(deg: number): number {
 
 export function radToDeg(rad: number): number {
   return (rad * 180) / Math.PI;
+}
+
+export function rpmToRadPerSec(rpm: number): number {
+  return (rpm * TWO_PI) / 60;
+}
+
+export function radPerSecToRpm(omega: number): number {
+  return (omega * 60) / TWO_PI;
 }
 
 /** Normalize angle in radians to [0, 2*pi) */
@@ -23,6 +35,63 @@ export function mmToDisplay(mm: number, unit: Unit): number {
 
 export function displayToMm(value: number, unit: Unit): number {
   return unit === 'in' ? value * MM_PER_INCH : value;
+}
+
+export function forceToDisplay(newtons: number, unit: Unit): number {
+  return unit === 'in' ? newtons / N_PER_LBF : newtons;
+}
+
+export function displayToForce(value: number, unit: Unit): number {
+  return unit === 'in' ? value * N_PER_LBF : value;
+}
+
+export function torqueToDisplay(nm: number, unit: Unit): number {
+  return unit === 'in' ? nm / NM_PER_IN_LBF : nm;
+}
+
+export function displayToTorque(value: number, unit: Unit): number {
+  return unit === 'in' ? value * NM_PER_IN_LBF : value;
+}
+
+export function stiffnessToDisplay(nPerMm: number, unit: Unit): number {
+  // N/mm -> lbf/in = (1/N_PER_LBF) * MM_PER_INCH
+  return unit === 'in' ? (nPerMm * MM_PER_INCH) / N_PER_LBF : nPerMm;
+}
+
+export function displayToStiffness(value: number, unit: Unit): number {
+  return unit === 'in' ? (value * N_PER_LBF) / MM_PER_INCH : value;
+}
+
+export function massToDisplay(kg: number, unit: Unit): number {
+  return unit === 'in' ? kg / KG_PER_LBM : kg;
+}
+
+export function displayToMass(value: number, unit: Unit): number {
+  return unit === 'in' ? value * KG_PER_LBM : value;
+}
+
+export function forceUnitLabel(unit: Unit): string {
+  return unit === 'in' ? 'lbf' : 'N';
+}
+
+export function torqueUnitLabel(unit: Unit): string {
+  return unit === 'in' ? 'in·lbf' : 'N·m';
+}
+
+export function speedUnitLabel(unit: Unit): string {
+  return unit === 'in' ? 'in/s' : 'mm/s';
+}
+
+export function accelUnitLabel(unit: Unit): string {
+  return unit === 'in' ? 'in/s²' : 'mm/s²';
+}
+
+export function stiffnessUnitLabel(unit: Unit): string {
+  return unit === 'in' ? 'lbf/in' : 'N/mm';
+}
+
+export function massUnitLabel(unit: Unit): string {
+  return unit === 'in' ? 'lbm' : 'kg';
 }
 
 /**

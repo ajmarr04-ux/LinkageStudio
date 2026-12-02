@@ -223,8 +223,18 @@ button:disabled {
   z-index: 10;
 }
 
-.canvas-area {
+.canvas-column {
   grid-area: canvas;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.canvas-area {
+  flex: 1;
+  min-height: 0;
   position: relative;
   overflow: hidden;
   background: var(--bg-canvas);

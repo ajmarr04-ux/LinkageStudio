@@ -1,7 +1,9 @@
 import {
   createErrorScratch,
+  defaultSessionLoads,
   degToRad,
   evaluateClosedCurveError,
+  evaluateKineticsSweep,
   evaluateOpenCurveError,
   evaluatePrecisionPointsError,
   evaluateTimedCurveError,
@@ -13,6 +15,8 @@ import {
   solveStephenson3PointFast,
   solveWatt2PointFast,
   sweepFourBarFast,
+  sweepKinematics,
+  sweepMechanism,
   sweepStephenson3Fast,
   sweepWatt2Fast,
   type Branch,
@@ -20,11 +24,17 @@ import {
   type FastFourBarSweepOut,
   type MechanismType,
   type ResampledTarget,
+  type SessionLoads,
   type TargetPath,
   type TargetPlacement,
   type TimedPin,
 } from '@linkage-studio/core';
-import { computeBoxViolation, computePivotViolation, dimForMechanismType } from './constraints.js';
+import {
+  computeBoxViolation,
+  computePivotViolation,
+  dimForMechanismType,
+  vectorToMechanism,
+} from './constraints.js';
 import type { SynthesisConstraints } from './types.js';
 
 export interface FitnessResult {
@@ -47,6 +57,8 @@ export interface FitnessResult {
   theta0Rad: number;
   timingMaxMm: number;
   precisionMaxMm: number;
+  peakTorqueNm: number;
+  peakAccelMmS2: number;
 }
 
 /**
@@ -74,6 +86,9 @@ export class MechanismEvaluator {
   readonly rawTarget: TargetPath | null;
   readonly placement: TargetPlacement;
   readonly constraints: SynthesisConstraints;
+  readonly loads: SessionLoads;
+  readonly rpm: number;
+  readonly hasDynamicConstraints: boolean;
   readonly scratch: ErrorScratch;
   readonly timedPins: TimedPin[];
   readonly precisionPoints: Array<{ x: number; y: number }>;
@@ -89,6 +104,8 @@ export class MechanismEvaluator {
     constraints: SynthesisConstraints,
     sweepSamples = 256,
     rawTarget: TargetPath | null = null,
+    loads?: SessionLoads | null,
+    rpm = 30,
   ) {
     this.mechanismType = mechanismType;
     this.dim = dimForMechanismType(mechanismType);
@@ -96,6 +113,11 @@ export class MechanismEvaluator {
     this.rawTarget = rawTarget;
     this.placement = placement;
     this.constraints = constraints;
+    this.loads = loads ?? defaultSessionLoads();
+    this.rpm = Number.isFinite(rpm) ? rpm : 30;
+    this.hasDynamicConstraints =
+      (constraints.maxPeakTorqueNm !== null && constraints.maxPeakTorqueNm !== undefined) ||
+      (constraints.maxPeakAccelMmS2 !== null && constraints.maxPeakAccelMmS2 !== undefined);
     this.scratch = createErrorScratch(Math.max(128, target.n), sweepSamples);
     this.timedPins = rawTarget ? extractTimedPins(rawTarget) : [];
     this.precisionPoints = rawTarget?.precision
@@ -248,6 +270,8 @@ export class MechanismEvaluator {
       out.theta0Rad = 0;
       out.timingMaxMm = 0;
       out.precisionMaxMm = 0;
+      out.peakTorqueNm = 0;
+      out.peakAccelMmS2 = 0;
       return;
     }
 
@@ -482,6 +506,27 @@ export class MechanismEvaluator {
       }
     }
 
+    let peakTorqueNm = 0;
+    let peakAccelMmS2 = 0;
+    if (this.hasDynamicConstraints) {
+      const mech = vectorToMechanism(type, v, branches, theta0Rad);
+      const dynSweep = sweepMechanism(mech, { numSamples: 96, mode: 'crank' });
+      const dynKin = sweepKinematics(mech, dynSweep);
+      const dynKinetics = evaluateKineticsSweep(mech, dynSweep, dynKin, this.loads, this.rpm);
+      peakTorqueNm = Math.abs(dynKinetics.summary.peakTorqueNm);
+      peakAccelMmS2 = dynKinetics.summary.peakAccelMmS2;
+
+      const maxT = c.maxPeakTorqueNm;
+      if (maxT !== null && maxT !== undefined && peakTorqueNm > maxT) {
+        softPenalty += ((peakTorqueNm - maxT) / Math.max(maxT, 0.1)) * this.target.diagonal * 0.15;
+      }
+      const maxA = c.maxPeakAccelMmS2;
+      if (maxA !== null && maxA !== undefined && peakAccelMmS2 > maxA) {
+        softPenalty +=
+          ((peakAccelMmS2 - maxA) / Math.max(maxA, 10)) * this.target.diagonal * 0.15;
+      }
+    }
+
     out.feasible = violation <= 1e-9;
     out.violation = violation;
     out.rmsMm = rmsMm;
@@ -496,6 +541,8 @@ export class MechanismEvaluator {
     out.theta0Rad = theta0Rad;
     out.timingMaxMm = timingMaxMm;
     out.precisionMaxMm = precisionMaxMm;
+    out.peakTorqueNm = peakTorqueNm;
+    out.peakAccelMmS2 = peakAccelMmS2;
   }
 }
 
@@ -511,8 +558,10 @@ export class FourBarEvaluator extends MechanismEvaluator {
     constraints: SynthesisConstraints,
     sweepSamples = 256,
     rawTarget: TargetPath | null = null,
+    loads?: SessionLoads | null,
+    rpm = 30,
   ) {
-    super('fourbar', target, placement, constraints, sweepSamples, rawTarget);
+    super('fourbar', target, placement, constraints, sweepSamples, rawTarget, loads, rpm);
   }
 
   override evaluate(v: Float64Array, branch: Branch | readonly Branch[], out: FitnessResult): void {
@@ -541,6 +590,8 @@ export function createEmptyFitness(): FitnessResult {
     theta0Rad: 0,
     timingMaxMm: 0,
     precisionMaxMm: 0,
+    peakTorqueNm: 0,
+    peakAccelMmS2: 0,
   };
 }
 
@@ -559,4 +610,6 @@ export function copyFitness(src: FitnessResult, dst: FitnessResult): void {
   dst.theta0Rad = src.theta0Rad;
   dst.timingMaxMm = src.timingMaxMm;
   dst.precisionMaxMm = src.precisionMaxMm;
+  dst.peakTorqueNm = src.peakTorqueNm;
+  dst.peakAccelMmS2 = src.peakAccelMmS2;
 }

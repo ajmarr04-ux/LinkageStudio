@@ -1,7 +1,10 @@
 <script lang="ts">
   import {
+    exportAnalysisCSV,
     exportMechanismDXF,
     exportMechanismSVG,
+    exportParametersCSV,
+    exportParametersSolidWorks,
     exportParameterTable,
     exportSweepCSV,
     parseSession,
@@ -63,6 +66,33 @@
     const csv = exportSweepCSV(studio.mechanism, studio.sweep, studio.unit);
     downloadTextFile(`${baseFilename()}.csv`, csv, 'text/csv');
     studio.showNotice('Exported curve & joint samples CSV', 'success');
+    closeMenu();
+  }
+
+  function handleExportAnalysisCSV() {
+    const csv = exportAnalysisCSV(
+      studio.mechanism,
+      studio.sweep,
+      studio.kinematics,
+      studio.kinetics,
+      studio.unit,
+    );
+    downloadTextFile(`${baseFilename()}-analysis.csv`, csv, 'text/csv');
+    studio.showNotice('Exported velocity, acceleration & torque CSV', 'success');
+    closeMenu();
+  }
+
+  function handleExportParamsSW() {
+    const txt = exportParametersSolidWorks(studio.mechanism, studio.unit);
+    downloadTextFile(`${baseFilename()}-params.txt`, txt, 'text/plain');
+    studio.showNotice('Exported CAD parameters (SolidWorks equations)', 'success');
+    closeMenu();
+  }
+
+  function handleExportParamsCSV() {
+    const csv = exportParametersCSV(studio.mechanism, studio.unit);
+    downloadTextFile(`${baseFilename()}-params.csv`, csv, 'text/csv');
+    studio.showNotice('Exported CAD parameters CSV', 'success');
     closeMenu();
   }
 
@@ -209,6 +239,18 @@
       </button>
       <button type="button" id="export-csv" role="menuitem" onclick={handleExportCSV}>
         <span>Curve &amp; Joints CSV</span>
+        <span class="ext">.csv</span>
+      </button>
+      <button type="button" id="export-analysis-csv" role="menuitem" onclick={handleExportAnalysisCSV}>
+        <span>Motion &amp; Torque CSV</span>
+        <span class="ext">.csv</span>
+      </button>
+      <button type="button" id="export-params-sw" role="menuitem" onclick={handleExportParamsSW}>
+        <span>CAD Parameters (SolidWorks)</span>
+        <span class="ext">.txt</span>
+      </button>
+      <button type="button" id="export-params-csv" role="menuitem" onclick={handleExportParamsCSV}>
+        <span>CAD Parameters (CSV)</span>
         <span class="ext">.csv</span>
       </button>
       <button type="button" id="export-png" role="menuitem" onclick={handleExportPNG}>

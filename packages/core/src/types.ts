@@ -410,6 +410,182 @@ export interface SessionConstraints {
   theta0Deg?: number;
   precisionToleranceMm?: number;
   pivotConstraints?: Partial<Record<GroundPivotId, SessionPivotConstraint>>;
+  /** Soft constraint: peak input torque limit in N·m (null = disabled) */
+  maxPeakTorqueNm?: number | null;
+  /** Soft constraint: peak trace-point acceleration limit in mm/s² (null = disabled) */
+  maxPeakAccelMmS2?: number | null;
+}
+
+export type MovingLinkId = 'crank' | 'coupler1' | 'rocker1' | 'coupler2' | 'rocker2';
+
+export type LoadAnchor =
+  | { kind: 'joint'; jointId: MechanismJointId }
+  | { kind: 'linkPoint'; linkId: MovingLinkId; local: Vec2 }
+  | { kind: 'world'; point: Vec2 };
+
+export interface PointForceLoad {
+  id: string;
+  name: string;
+  enabled: boolean;
+  anchor: LoadAnchor;
+  /** 'fixed' = global [Fx, Fy] in N; 'path' = [Ft, Fn] (tangent/normal) in N */
+  mode: 'fixed' | 'path';
+  vector: Vec2;
+  /** Optional active crank-angle window [startDeg, endDeg] in [0, 360]; null = full cycle */
+  angleWindowDeg?: [number, number] | null;
+}
+
+export interface LinkTorqueLoad {
+  id: string;
+  name: string;
+  enabled: boolean;
+  linkId: MovingLinkId;
+  /** Applied torque in N·m (CCW positive) */
+  torqueNm: number;
+  /** Optional active crank-angle window [startDeg, endDeg] in [0, 360]; null = full cycle */
+  angleWindowDeg?: [number, number] | null;
+}
+
+export interface SpringLoad {
+  id: string;
+  name: string;
+  enabled: boolean;
+  anchorA: LoadAnchor;
+  anchorB: LoadAnchor;
+  /** Spring stiffness k in N/mm */
+  stiffnessNPerMm: number;
+  /** Unstretched free length L0 in mm */
+  freeLengthMm: number;
+  /** Optional preload force in N (positive = tension pulling anchors together) */
+  preloadN?: number;
+}
+
+export interface LinkInertiaProps {
+  /** Mass in kg */
+  massKg: number;
+  /** Centroidal moment of inertia I_G in kg·m² */
+  inertiaKgM2: number;
+  /** CG placement mode: 'centroid' uses link midpoint/triangle centroid, 'custom' uses cgLocal */
+  cgMode: 'centroid' | 'custom';
+  /** Custom CG in link local frame (u along j1->j2, v perp CCW) in mm */
+  cgLocal?: Vec2;
+}
+
+export interface SessionLoads {
+  forces: PointForceLoad[];
+  torques: LinkTorqueLoad[];
+  springs: SpringLoad[];
+  gravityEnabled: boolean;
+  /** Gravity acceleration vector in m/s² (default [0, -9.80665]) */
+  gravityVec: Vec2;
+  inertiaEnabled: boolean;
+  linkInertias: Partial<Record<MovingLinkId, LinkInertiaProps>>;
+}
+
+export type AnalysisSeriesId =
+  | 'traceSpeed'
+  | 'traceAccel'
+  | 'linkOmega'
+  | 'linkAlpha'
+  | 'torqueTotal'
+  | 'torqueLoad'
+  | 'torqueSpring'
+  | 'torqueGravity'
+  | 'torqueInertia'
+  | 'mechanicalAdvantage';
+
+export interface SessionAnalysis {
+  rpm: number;
+  showVelocityVectors?: boolean;
+  velocityScale?: number;
+  selectedSeries?: AnalysisSeriesId[];
+}
+
+export interface JointDerivative {
+  /** First derivative dP/dtheta in mm/rad */
+  vel: Vec2;
+  /** Second derivative d²P/dtheta² in mm/rad² */
+  acc: Vec2;
+}
+
+export interface LinkDerivative {
+  /** Angular velocity per unit crank angle dphi/dtheta (dimensionless) */
+  omega: number;
+  /** Angular acceleration per unit crank angle d²phi/dtheta² (1/rad) */
+  alpha: number;
+}
+
+export interface PoseDerivatives {
+  theta: number;
+  assembled: boolean;
+  /** True if any dyad is at a limit/toggle singularity (h ≈ 0) */
+  singular: boolean;
+  joints: Record<string, JointDerivative>;
+  links: Partial<Record<MovingLinkId, LinkDerivative>>;
+}
+
+export interface JointKinematicTrack {
+  /** dX/dtheta in mm/rad */
+  vx: Float64Array;
+  /** dY/dtheta in mm/rad */
+  vy: Float64Array;
+  /** d²X/dtheta² in mm/rad² */
+  ax: Float64Array;
+  /** d²Y/dtheta² in mm/rad² */
+  ay: Float64Array;
+}
+
+export interface LinkKinematicTrack {
+  /** dphi/dtheta (rad/rad) */
+  omega: Float64Array;
+  /** d²phi/dtheta² (1/rad) */
+  alpha: Float64Array;
+}
+
+export interface KinematicsSweepResult {
+  type: MechanismType;
+  sampleCount: number;
+  thetas: Float64Array;
+  assembled: Uint8Array;
+  /** 1 if singular (det ≈ 0 / h ≈ 0), 0 otherwise */
+  singular: Uint8Array;
+  jointTracks: Record<string, JointKinematicTrack>;
+  linkTracks: Partial<Record<MovingLinkId, LinkKinematicTrack>>;
+  /** Trace point |dP/dtheta| in mm/rad */
+  traceSpeedPerRad: Float64Array;
+  /** Trace point |d²P/dtheta²| in mm/rad² */
+  traceAccelPerRad2: Float64Array;
+}
+
+export interface AnalysisSummary {
+  peakTorqueNm: number;
+  peakTorqueTheta: number;
+  rmsTorqueNm: number;
+  peakSpeedMmS: number;
+  peakSpeedTheta: number;
+  peakAccelMmS2: number;
+  peakAccelTheta: number;
+  singularCount: number;
+  assembledCount: number;
+}
+
+export interface KineticsSweepResult {
+  sampleCount: number;
+  rpm: number;
+  omegaCrank: number;
+  /** Input torque components in N·m (positive = motor supplies in +theta direction) */
+  torqueLoad: Float64Array;
+  torqueSpring: Float64Array;
+  torqueGravity: Float64Array;
+  torqueInertia: Float64Array;
+  torqueTotal: Float64Array;
+  /** Kinematic mechanical advantage a / |dP/dtheta| */
+  mechanicalAdvantage: Float64Array;
+  /** Scaled trace-point speed in mm/s */
+  traceSpeedMmS: Float64Array;
+  /** Scaled trace-point acceleration magnitude in mm/s² */
+  traceAccelMmS2: Float64Array;
+  summary: AnalysisSummary;
 }
 
 export interface SessionTarget {
@@ -432,6 +608,8 @@ export interface SessionDocument {
   mechanism: SessionMechanism;
   target?: SessionTarget;
   constraints?: SessionConstraints;
+  loads?: SessionLoads;
+  analysis?: SessionAnalysis;
   view?: {
     center: Vec2;
     zoom: number;

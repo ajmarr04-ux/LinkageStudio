@@ -485,6 +485,84 @@
     </div>
   </div>
 
+  <div class="constraint-card">
+    <label class="constraint-row">
+      <span class="c-info">
+        <strong>Peak input torque ≤ X</strong>
+        <small>Soft constraint using session loads &amp; rpm</small>
+      </span>
+      <input
+        type="checkbox"
+        id="constraint-max-torque-toggle"
+        checked={inverse.constraints.maxPeakTorqueNm !== null && inverse.constraints.maxPeakTorqueNm !== undefined}
+        onchange={(e) => {
+          const on = (e.currentTarget as HTMLInputElement).checked;
+          inverse.constraints = {
+            ...inverse.constraints,
+            maxPeakTorqueNm: on ? 10 : null,
+          };
+        }}
+      />
+    </label>
+    {#if inverse.constraints.maxPeakTorqueNm !== null && inverse.constraints.maxPeakTorqueNm !== undefined}
+      <div class="num-row">
+        <span>Limit (N·m)</span>
+        <input
+          type="number"
+          id="constraint-max-torque-value"
+          min="0.1"
+          step="0.5"
+          value={inverse.constraints.maxPeakTorqueNm}
+          onchange={(e) => {
+            const v = Number((e.currentTarget as HTMLInputElement).value);
+            if (Number.isFinite(v) && v > 0) {
+              inverse.constraints = { ...inverse.constraints, maxPeakTorqueNm: v };
+            }
+          }}
+        />
+      </div>
+    {/if}
+  </div>
+
+  <div class="constraint-card">
+    <label class="constraint-row">
+      <span class="c-info">
+        <strong>Peak trace acceleration ≤ X</strong>
+        <small>Soft constraint at current crank speed</small>
+      </span>
+      <input
+        type="checkbox"
+        id="constraint-max-accel-toggle"
+        checked={inverse.constraints.maxPeakAccelMmS2 !== null && inverse.constraints.maxPeakAccelMmS2 !== undefined}
+        onchange={(e) => {
+          const on = (e.currentTarget as HTMLInputElement).checked;
+          inverse.constraints = {
+            ...inverse.constraints,
+            maxPeakAccelMmS2: on ? 5000 : null,
+          };
+        }}
+      />
+    </label>
+    {#if inverse.constraints.maxPeakAccelMmS2 !== null && inverse.constraints.maxPeakAccelMmS2 !== undefined}
+      <div class="num-row">
+        <span>Limit (mm/s²)</span>
+        <input
+          type="number"
+          id="constraint-max-accel-value"
+          min="10"
+          step="100"
+          value={inverse.constraints.maxPeakAccelMmS2}
+          onchange={(e) => {
+            const v = Number((e.currentTarget as HTMLInputElement).value);
+            if (Number.isFinite(v) && v > 0) {
+              inverse.constraints = { ...inverse.constraints, maxPeakAccelMmS2: v };
+            }
+          }}
+        />
+      </div>
+    {/if}
+  </div>
+
   {#if inverse.constraintWarnings.length > 0}
     <div class="warn-box" role="status">
       <strong>Constraint warnings</strong>

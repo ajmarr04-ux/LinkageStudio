@@ -25,6 +25,7 @@
     renderInverseOverlay,
     type BoxHandle,
   } from '../canvas/inverseOverlay.js';
+  import { renderAnalysisOverlay } from '../canvas/analysisOverlay.js';
 
   let containerEl: HTMLElement | undefined = $state();
   let canvasEl: HTMLCanvasElement | undefined = $state();
@@ -124,6 +125,19 @@
       selectedJoint: studio.mode === 'forward' ? studio.selectedJoint : null,
     });
 
+    if (studio.mode === 'forward') {
+      renderAnalysisOverlay(ctx, width, height, camera, {
+        mechanism: activeMech,
+        pose: activePose,
+        poseDerivatives: studio.poseDerivatives,
+        loads: studio.loads,
+        rpm: studio.rpm,
+        showVelocityVectors: studio.showVelocityVectors,
+        velocityScale: studio.velocityScale,
+        theme: studio.theme,
+      });
+    }
+
     // Subtle veil over forward mechanism when in Inverse mode before candidates are found
     if (isInverseWithoutCandidate) {
       ctx.fillStyle =
@@ -209,6 +223,11 @@
     void studio.ghostCount;
     void studio.tickIntervalDeg;
     void studio.selectedJoint;
+    void studio.loads;
+    void studio.rpm;
+    void studio.showVelocityVectors;
+    void studio.velocityScale;
+    void studio.poseDerivatives;
     void inverse.target;
     void inverse.resampledTarget;
     void inverse.freehandDraft;

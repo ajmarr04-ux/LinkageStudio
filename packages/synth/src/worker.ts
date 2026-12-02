@@ -4,6 +4,7 @@ import {
   type MechanismAtlasData,
   type MechanismConfig,
   type MechanismType,
+  type SessionLoads,
   type TargetPath,
 } from '@linkage-studio/core';
 import { lookupAtlasSeeds } from './atlas.js';
@@ -38,6 +39,8 @@ export type WorkerInMessage =
       islandIndex: number;
       target: TargetPath;
       constraints: SynthesisConstraints;
+      loads?: SessionLoads;
+      rpm?: number;
       seed: number;
       searchBudgetMs: number;
       maxEvaluations?: number;
@@ -58,6 +61,8 @@ export type WorkerInMessage =
       mechanismType: MechanismType;
       target: TargetPath;
       constraints: SynthesisConstraints;
+      loads?: SessionLoads;
+      rpm?: number;
       rawList: Array<{ x: number[]; branches: Branch[] }>;
     }
   | {
@@ -66,6 +71,8 @@ export type WorkerInMessage =
       mechanism: MechanismConfig;
       target: TargetPath;
       constraints: SynthesisConstraints;
+      loads?: SessionLoads;
+      rpm?: number;
     };
 
 export type WorkerOutMessage =
@@ -210,6 +217,8 @@ function runIslandAsync(msg: Extract<WorkerInMessage, { type: 'start-island' }>)
     msg.constraints,
     256,
     msg.target,
+    msg.loads,
+    msg.rpm,
   );
 
   const atlas = cachedAtlases.get(mechType)?.data ?? null;
@@ -340,6 +349,8 @@ function handlePolishBatch(msg: Extract<WorkerInMessage, { type: 'polish-batch' 
     msg.constraints,
     256,
     msg.target,
+    msg.loads,
+    msg.rpm,
   );
 
   const polished: RawCandidate[] = [];
@@ -384,7 +395,13 @@ self.onmessage = (event: MessageEvent<WorkerInMessage>) => {
     } else if (msg.type === 'polish-batch') {
       handlePolishBatch(msg);
     } else if (msg.type === 'refine-current') {
-      const res = refineCurrentMechanism(msg.mechanism, msg.target, msg.constraints);
+      const res = refineCurrentMechanism(
+        msg.mechanism,
+        msg.target,
+        msg.constraints,
+        msg.loads,
+        msg.rpm,
+      );
       post({
         type: 'refine-done',
         runId: msg.runId,

@@ -32,10 +32,12 @@
     document.documentElement.setAttribute('data-theme', studio.theme);
   });
 
-  // Debounced autosave to localStorage on every mechanism, unit, target, or constraint change
+  // Debounced autosave to localStorage on every mechanism, unit, loads, rpm, target, or constraint change
   $effect(() => {
     void studio.mechanism;
     void studio.unit;
+    void studio.loads;
+    void studio.rpm;
     void inverse.target;
     void inverse.constraints;
     if (!hydrated) return;
@@ -102,6 +104,8 @@
     return true;
   }
 
+  const FORWARD_TABS = ['parameters', 'diagnostics', 'analysis'] as const;
+
   function handleForwardTabKeydown(e: KeyboardEvent) {
     if (
       e.key !== 'ArrowLeft' &&
@@ -113,16 +117,17 @@
     }
     e.preventDefault();
     e.stopPropagation();
+    const idx = FORWARD_TABS.indexOf(studio.activeTab);
     const nextTab =
       e.key === 'Home'
-        ? 'parameters'
+        ? FORWARD_TABS[0]
         : e.key === 'End'
-          ? 'diagnostics'
-          : studio.activeTab === 'parameters'
-            ? 'diagnostics'
-            : 'parameters';
+          ? FORWARD_TABS[FORWARD_TABS.length - 1]!
+          : e.key === 'ArrowRight'
+            ? FORWARD_TABS[(idx + 1) % FORWARD_TABS.length]!
+            : FORWARD_TABS[(idx - 1 + FORWARD_TABS.length) % FORWARD_TABS.length]!;
     studio.activeTab = nextTab;
-    document.getElementById(nextTab === 'parameters' ? 'tab-parameters' : 'tab-diagnostics')?.focus();
+    document.getElementById(`tab-${nextTab}`)?.focus();
   }
 
   onMount(() => {
@@ -220,7 +225,15 @@
     {updateAvailable}
     onApplyUpdate={() => applyUpdateFn?.()}
   />
-  <LinkageCanvas />
+
+  <div class="canvas-column">
+    <LinkageCanvas />
+    {#if studio.mode === 'forward' && studio.showPlotPanel}
+      {#await import('./lib/components/AnalysisPlotPanel.svelte') then { default: AnalysisPlotPanel }}
+        <AnalysisPlotPanel />
+      {/await}
+    {/if}
+  </div>
 
   <aside class="right-panel" aria-label={studio.mode === 'forward' ? 'Mechanism inspector' : 'Inverse synthesis panel'}>
     {#if studio.mode === 'forward'}
@@ -258,6 +271,18 @@
             <span class="tab-dot" title="Diagnostic attention item" aria-hidden="true"></span>
           {/if}
         </button>
+        <button
+          type="button"
+          role="tab"
+          id="tab-analysis"
+          aria-selected={studio.activeTab === 'analysis'}
+          aria-controls="forward-tabpanel"
+          tabindex={studio.activeTab === 'analysis' ? 0 : -1}
+          class:active={studio.activeTab === 'analysis'}
+          onclick={() => (studio.activeTab = 'analysis')}
+        >
+          Analysis
+        </button>
       </div>
 
       {#if forwardTargetError}
@@ -281,13 +306,17 @@
         id="forward-tabpanel"
         class="panel-scroll"
         role="tabpanel"
-        aria-labelledby={studio.activeTab === 'parameters' ? 'tab-parameters' : 'tab-diagnostics'}
+        aria-labelledby={`tab-${studio.activeTab}`}
         tabindex="0"
       >
         {#if studio.activeTab === 'parameters'}
           <ParametersPanel />
-        {:else}
+        {:else if studio.activeTab === 'diagnostics'}
           <DiagnosticsPanel />
+        {:else}
+          {#await import('./lib/components/AnalysisPanel.svelte') then { default: AnalysisPanel }}
+            <AnalysisPanel />
+          {/await}
         {/if}
       </div>
     {:else}
@@ -312,7 +341,7 @@
 <style>
   .panel-tabs {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: 1fr 1fr 1fr;
     border-bottom: 1px solid var(--border);
     background: var(--bg-surface-subtle);
   }

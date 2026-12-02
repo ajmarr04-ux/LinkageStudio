@@ -1,23 +1,32 @@
 import {
   MECHANISM_PRESETS,
   analyzeMechanism,
+  defaultSessionLoads,
   degToRad,
+  evaluateKineticsSweep,
   getMechanismPresetById,
   getPresetsByType,
   normalizeAngleRad,
   serializeSession,
   sessionToMechanism,
   solveMechanismPose,
+  solvePoseDerivatives,
+  sweepKinematics,
   sweepMechanism,
+  type AnalysisSeriesId,
   type Branch,
   type FourBarParams,
+  type KinematicsSweepResult,
+  type KineticsSweepResult,
   type MechanismConfig,
   type MechanismDiagnostics,
   type MechanismJointId,
   type MechanismPose,
   type MechanismSweepResult,
   type MechanismType,
+  type PoseDerivatives,
   type SessionDocument,
+  type SessionLoads,
   type SweepMode,
   type Unit,
   type Vec2,
@@ -136,12 +145,19 @@ class StudioStore {
   presetId = $state<string | null>(MECHANISM_PRESETS[0]!.id);
   unit = $state<Unit>('mm');
   theme = $state<'light' | 'dark'>('light');
-  activeTab = $state<'parameters' | 'diagnostics'>('parameters');
+  activeTab = $state<'parameters' | 'diagnostics' | 'analysis'>('parameters');
 
   // Animation & crank state
   theta = $state<number>(degToRad(40));
   playing = $state<boolean>(false);
   rpm = $state<number>(30);
+
+  // v2.1 Analysis & Loads state
+  loads = $state<SessionLoads>(defaultSessionLoads());
+  showVelocityVectors = $state<boolean>(false);
+  velocityScale = $state<number>(1.0);
+  showPlotPanel = $state<boolean>(false);
+  selectedPlotSeries = $state<AnalysisSeriesId[]>(['torqueTotal', 'traceSpeed']);
 
   // Locks (FR-3)
   locks = $state<ParamLocks>(defaultLocks());
@@ -184,6 +200,16 @@ class StudioStore {
   );
 
   pose: MechanismPose = $derived(solveMechanismPose(this.mechanism, this.theta));
+
+  poseDerivatives: PoseDerivatives = $derived(
+    solvePoseDerivatives(this.mechanism, this.theta, this.pose),
+  );
+
+  kinematics: KinematicsSweepResult = $derived(sweepKinematics(this.mechanism, this.sweep));
+
+  kinetics: KineticsSweepResult = $derived(
+    evaluateKineticsSweep(this.mechanism, this.sweep, this.kinematics, this.loads, this.rpm),
+  );
 
   diagnostics: MechanismDiagnostics = $derived(
     analyzeMechanism(this.mechanism, this.sweep, {
@@ -330,6 +356,13 @@ class StudioStore {
       this.currentView,
       inverse.toSessionTarget(),
       inverse.toSessionConstraints(),
+      this.loads,
+      {
+        rpm: this.rpm,
+        showVelocityVectors: this.showVelocityVectors,
+        velocityScale: this.velocityScale,
+        selectedSeries: this.selectedPlotSeries,
+      },
     );
   }
 
@@ -342,6 +375,19 @@ class StudioStore {
     this.unit = doc.units;
     this.presetId = null;
     this.selectedJoint = null;
+    this.loads = doc.loads ? JSON.parse(JSON.stringify(doc.loads)) : defaultSessionLoads();
+    if (doc.analysis) {
+      this.rpm = doc.analysis.rpm;
+      if (doc.analysis.showVelocityVectors !== undefined) {
+        this.showVelocityVectors = doc.analysis.showVelocityVectors;
+      }
+      if (doc.analysis.velocityScale !== undefined) {
+        this.velocityScale = doc.analysis.velocityScale;
+      }
+      if (doc.analysis.selectedSeries && doc.analysis.selectedSeries.length > 0) {
+        this.selectedPlotSeries = [...doc.analysis.selectedSeries];
+      }
+    }
     inverse.loadFromSession(doc.target, doc.constraints);
     this.ensureAssembledAngle();
     if (doc.view) {
@@ -625,3 +671,5 @@ class StudioStore {
 }
 
 export const studio = new StudioStore();
+inverse.sessionLoadsProvider = () => JSON.parse(JSON.stringify(studio.loads));
+inverse.sessionRpmProvider = () => studio.rpm;

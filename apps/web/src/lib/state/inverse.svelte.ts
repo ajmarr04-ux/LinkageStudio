@@ -17,6 +17,7 @@ import {
   type PlacementFreedom,
   type ResampledTarget,
   type SessionConstraints,
+  type SessionLoads,
   type SessionPivotConstraint,
   type SessionTarget,
   type TargetPath,
@@ -103,6 +104,8 @@ function makeSplineTarget(
 class InverseStore {
   activeTab = $state<InverseTab>('target');
   targetTool = $state<CanvasTargetTool>('spline');
+  sessionLoadsProvider: (() => SessionLoads) | null = null;
+  sessionRpmProvider: (() => number) | null = null;
   target = $state<TargetPath | null>(makeSplineTarget(defaultOvalControlPoints(), true));
   freehandDraft = $state<Vec2[]>([]);
   constraints = $state<SynthesisConstraints>(defaultSynthesisConstraints());
@@ -631,6 +634,8 @@ class InverseStore {
           timeBudgetMs: budgetMs,
           seed: this.seed,
           mechanismTypes: types,
+          ...(this.sessionLoadsProvider ? { loads: this.sessionLoadsProvider() } : {}),
+          ...(this.sessionRpmProvider ? { rpm: this.sessionRpmProvider() } : {}),
         },
         (prog) => {
           this.stage = prog.stage;
@@ -691,6 +696,8 @@ class InverseStore {
         snapshotMech,
         snapshotTarget,
         snapshotConstraints,
+        this.sessionLoadsProvider ? this.sessionLoadsProvider() : undefined,
+        this.sessionRpmProvider ? this.sessionRpmProvider() : undefined,
       );
       this.candidates = [
         res.candidate,
@@ -798,6 +805,12 @@ class InverseStore {
       theta0Deg: this.constraints.theta0Deg,
       precisionToleranceMm: this.constraints.precisionToleranceMm,
       ...(Object.keys(pcOut).length > 0 ? { pivotConstraints: pcOut } : {}),
+      ...(this.constraints.maxPeakTorqueNm !== null && this.constraints.maxPeakTorqueNm !== undefined
+        ? { maxPeakTorqueNm: this.constraints.maxPeakTorqueNm }
+        : {}),
+      ...(this.constraints.maxPeakAccelMmS2 !== null && this.constraints.maxPeakAccelMmS2 !== undefined
+        ? { maxPeakAccelMmS2: this.constraints.maxPeakAccelMmS2 }
+        : {}),
     };
   }
 
@@ -856,6 +869,8 @@ class InverseStore {
         theta0Deg: constraints.theta0Deg ?? 0,
         precisionToleranceMm: constraints.precisionToleranceMm ?? 0.05,
         pivotConstraints: pcIn,
+        maxPeakTorqueNm: constraints.maxPeakTorqueNm ?? null,
+        maxPeakAccelMmS2: constraints.maxPeakAccelMmS2 ?? null,
       };
     }
   }

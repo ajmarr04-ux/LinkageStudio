@@ -6,6 +6,7 @@ import type {
   MechanismConfig,
   MechanismType,
   PivotConstraint,
+  SessionLoads,
   Stephenson3Params,
   TargetPath,
   Vec2,
@@ -49,6 +50,10 @@ export interface SynthesisConstraints {
   precisionToleranceMm: number;
   /** Hard: optional per-ground-pivot region or exact fixed point (O2, O4, O6) */
   pivotConstraints: Partial<Record<GroundPivotId, PivotConstraint>>;
+  /** Soft: optional maximum peak input torque magnitude in N·m (null = disabled) */
+  maxPeakTorqueNm?: number | null;
+  /** Soft: optional maximum peak trace-point acceleration in mm/s² (null = disabled) */
+  maxPeakAccelMmS2?: number | null;
 }
 
 export interface ConstraintWarning {
@@ -88,6 +93,10 @@ export interface SynthesisCandidate {
   timingMaxMm?: number;
   /** Max precision point deviation in mm (when precision points are active) */
   precisionMaxMm?: number;
+  /** Peak |T_in| in N·m (when dynamic constraints are active) */
+  peakTorqueNm?: number;
+  /** Peak trace-point acceleration in mm/s² (when dynamic constraints are active) */
+  peakAccelMmS2?: number;
   cognates?: CandidateCognate[];
 }
 
@@ -103,6 +112,10 @@ export interface SynthesisOptions {
   workerCount?: number;
   /** Selected mechanism types to synthesize */
   mechanismTypes?: MechanismType[];
+  /** Session loads used when dynamic soft constraints are active */
+  loads?: SessionLoads;
+  /** Crank speed in rpm used when dynamic soft constraints are active */
+  rpm?: number;
 }
 
 export interface SynthesisProgress {
@@ -138,6 +151,8 @@ export function defaultSynthesisConstraints(): SynthesisConstraints {
     theta0Deg: 0,
     precisionToleranceMm: 0.05,
     pivotConstraints: {},
+    maxPeakTorqueNm: null,
+    maxPeakAccelMmS2: null,
   };
 }
 

@@ -256,6 +256,24 @@ export function finalizeCandidate(
       `Timing max ${finalFit.timingMaxMm.toFixed(2)} mm (> ${constraints.timingToleranceMm} mm)`,
     );
   }
+  if (
+    constraints.maxPeakTorqueNm !== null &&
+    constraints.maxPeakTorqueNm !== undefined &&
+    finalFit.peakTorqueNm > constraints.maxPeakTorqueNm
+  ) {
+    softViolations.push(
+      `Peak torque ${finalFit.peakTorqueNm.toFixed(2)} N·m (> ${constraints.maxPeakTorqueNm.toFixed(2)} N·m)`,
+    );
+  }
+  if (
+    constraints.maxPeakAccelMmS2 !== null &&
+    constraints.maxPeakAccelMmS2 !== undefined &&
+    finalFit.peakAccelMmS2 > constraints.maxPeakAccelMmS2
+  ) {
+    softViolations.push(
+      `Peak accel ${finalFit.peakAccelMmS2.toFixed(0)} mm/s² (> ${constraints.maxPeakAccelMmS2.toFixed(0)} mm/s²)`,
+    );
+  }
 
   const rmsMm =
     evaluator.hasPath && detailed.error && evaluator.timedPins.length < 16
@@ -287,6 +305,9 @@ export function finalizeCandidate(
     theta0Rad: finalFit.theta0Rad,
     ...(evaluator.timedPins.length > 0 ? { timingMaxMm: finalFit.timingMaxMm } : {}),
     ...(evaluator.precisionPoints.length > 0 ? { precisionMaxMm: finalFit.precisionMaxMm } : {}),
+    ...(evaluator.hasDynamicConstraints
+      ? { peakTorqueNm: finalFit.peakTorqueNm, peakAccelMmS2: finalFit.peakAccelMmS2 }
+      : {}),
     ...(includeCognates && mech.type === 'fourbar'
       ? { cognates: evaluateCandidateCognates(mech.params, evaluator, constraints) }
       : {}),

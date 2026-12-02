@@ -1,12 +1,38 @@
 import type {
+  AnalysisSeriesId,
   Branch,
+  LinkInertiaProps,
+  LinkTorqueLoad,
+  LoadAnchor,
   MechanismConfig,
+  MechanismJointId,
+  MovingLinkId,
+  PointForceLoad,
+  SessionAnalysis,
   SessionConstraints,
   SessionDocument,
+  SessionLoads,
   SessionTarget,
+  SpringLoad,
   Unit,
   Vec2,
 } from './types.js';
+import { G_STANDARD } from './units.js';
+
+const VALID_JOINT_IDS = new Set<string>(['O2', 'O4', 'O6', 'A', 'B', 'C', 'D', 'E', 'F', 'P']);
+const VALID_MOVING_LINKS = new Set<string>(['crank', 'coupler1', 'rocker1', 'coupler2', 'rocker2']);
+const VALID_SERIES_IDS = new Set<string>([
+  'traceSpeed',
+  'traceAccel',
+  'linkOmega',
+  'linkAlpha',
+  'torqueTotal',
+  'torqueLoad',
+  'torqueSpring',
+  'torqueGravity',
+  'torqueInertia',
+  'mechanicalAdvantage',
+]);
 
 function isFiniteNum(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v);
@@ -33,6 +59,62 @@ function parseBranch(v: unknown, label: string): Branch {
   return v;
 }
 
+function parseLoadAnchor(raw: unknown): LoadAnchor | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  if (o['kind'] === 'joint' && typeof o['jointId'] === 'string' && VALID_JOINT_IDS.has(o['jointId'])) {
+    return { kind: 'joint', jointId: o['jointId'] as MechanismJointId };
+  }
+  if (
+    o['kind'] === 'linkPoint' &&
+    typeof o['linkId'] === 'string' &&
+    VALID_MOVING_LINKS.has(o['linkId']) &&
+    Array.isArray(o['local']) &&
+    o['local'].length === 2 &&
+    isFiniteNum(o['local'][0]) &&
+    isFiniteNum(o['local'][1])
+  ) {
+    return {
+      kind: 'linkPoint',
+      linkId: o['linkId'] as MovingLinkId,
+      local: [o['local'][0], o['local'][1]],
+    };
+  }
+  if (
+    o['kind'] === 'world' &&
+    Array.isArray(o['point']) &&
+    o['point'].length === 2 &&
+    isFiniteNum(o['point'][0]) &&
+    isFiniteNum(o['point'][1])
+  ) {
+    return { kind: 'world', point: [o['point'][0], o['point'][1]] };
+  }
+  return null;
+}
+
+function parseAngleWindow(raw: unknown): [number, number] | null {
+  if (
+    Array.isArray(raw) &&
+    raw.length === 2 &&
+    isFiniteNum(raw[0]) &&
+    isFiniteNum(raw[1])
+  ) {
+    return [raw[0], raw[1]];
+  }
+  return null;
+}
+
+function hasAnyLoads(loads: SessionLoads): boolean {
+  return (
+    loads.forces.length > 0 ||
+    loads.torques.length > 0 ||
+    loads.springs.length > 0 ||
+    loads.gravityEnabled ||
+    loads.inertiaEnabled ||
+    Object.keys(loads.linkInertias).length > 0
+  );
+}
+
 /**
  * Serialize a MechanismConfig and workspace settings into the versioned SessionDocument format.
  */
@@ -42,8 +124,12 @@ export function serializeSession(
   view?: { center: Vec2; zoom: number },
   target?: SessionTarget,
   constraints?: SessionConstraints,
+  loads?: SessionLoads,
+  analysis?: SessionAnalysis,
 ): SessionDocument {
-  const extras: Partial<Pick<SessionDocument, 'view' | 'target' | 'constraints'>> = {};
+  const extras: Partial<
+    Pick<SessionDocument, 'view' | 'target' | 'constraints' | 'loads' | 'analysis'>
+  > = {};
   if (view) {
     extras.view = { center: [view.center[0], view.center[1]], zoom: view.zoom };
   }
@@ -60,6 +146,34 @@ export function serializeSession(
   }
   if (constraints) {
     extras.constraints = { ...constraints };
+  }
+  if (loads && hasAnyLoads(loads)) {
+    extras.loads = {
+      forces: loads.forces.map((f) => ({
+        ...f,
+        vector: [f.vector[0], f.vector[1]],
+        ...(f.angleWindowDeg ? { angleWindowDeg: [f.angleWindowDeg[0], f.angleWindowDeg[1]] } : {}),
+      })),
+      torques: loads.torques.map((t) => ({
+        ...t,
+        ...(t.angleWindowDeg ? { angleWindowDeg: [t.angleWindowDeg[0], t.angleWindowDeg[1]] } : {}),
+      })),
+      springs: loads.springs.map((s) => ({ ...s })),
+      gravityEnabled: loads.gravityEnabled,
+      gravityVec: [loads.gravityVec[0], loads.gravityVec[1]],
+      inertiaEnabled: loads.inertiaEnabled,
+      linkInertias: { ...loads.linkInertias },
+    };
+  }
+  if (analysis) {
+    extras.analysis = {
+      rpm: analysis.rpm,
+      ...(analysis.showVelocityVectors !== undefined
+        ? { showVelocityVectors: analysis.showVelocityVectors }
+        : {}),
+      ...(analysis.velocityScale !== undefined ? { velocityScale: analysis.velocityScale } : {}),
+      ...(analysis.selectedSeries ? { selectedSeries: [...analysis.selectedSeries] } : {}),
+    };
   }
 
   if (mechanism.type === 'fourbar') {
@@ -315,12 +429,158 @@ export function parseSession(raw: unknown): SessionDocument {
         constraints.pivotConstraints = parsedPc;
       }
     }
+    if (cr['maxPeakTorqueNm'] === null) {
+      constraints.maxPeakTorqueNm = null;
+    } else if (isFiniteNum(cr['maxPeakTorqueNm']) && cr['maxPeakTorqueNm'] > 0) {
+      constraints.maxPeakTorqueNm = cr['maxPeakTorqueNm'];
+    }
+    if (cr['maxPeakAccelMmS2'] === null) {
+      constraints.maxPeakAccelMmS2 = null;
+    } else if (isFiniteNum(cr['maxPeakAccelMmS2']) && cr['maxPeakAccelMmS2'] > 0) {
+      constraints.maxPeakAccelMmS2 = cr['maxPeakAccelMmS2'];
+    }
   }
 
-  const extras: Partial<Pick<SessionDocument, 'view' | 'target' | 'constraints'>> = {
+  let loads: SessionLoads | undefined;
+  if (obj['loads'] && typeof obj['loads'] === 'object') {
+    const lr = obj['loads'] as Record<string, unknown>;
+    const forces: PointForceLoad[] = [];
+    if (Array.isArray(lr['forces'])) {
+      for (let i = 0; i < lr['forces'].length; i++) {
+        const item = lr['forces'][i];
+        if (!item || typeof item !== 'object') continue;
+        const fo = item as Record<string, unknown>;
+        const anchor = parseLoadAnchor(fo['anchor']);
+        if (!anchor || !Array.isArray(fo['vector']) || fo['vector'].length !== 2) continue;
+        if (!isFiniteNum(fo['vector'][0]) || !isFiniteNum(fo['vector'][1])) continue;
+        forces.push({
+          id: typeof fo['id'] === 'string' && fo['id'] ? fo['id'] : `force-${i + 1}`,
+          name: typeof fo['name'] === 'string' ? fo['name'] : `Force ${i + 1}`,
+          enabled: fo['enabled'] !== false,
+          anchor,
+          mode: fo['mode'] === 'path' ? 'path' : 'fixed',
+          vector: [fo['vector'][0], fo['vector'][1]],
+          angleWindowDeg: parseAngleWindow(fo['angleWindowDeg']),
+        });
+      }
+    }
+    const torques: LinkTorqueLoad[] = [];
+    if (Array.isArray(lr['torques'])) {
+      for (let i = 0; i < lr['torques'].length; i++) {
+        const item = lr['torques'][i];
+        if (!item || typeof item !== 'object') continue;
+        const to = item as Record<string, unknown>;
+        if (typeof to['linkId'] !== 'string' || !VALID_MOVING_LINKS.has(to['linkId'])) continue;
+        if (!isFiniteNum(to['torqueNm'])) continue;
+        torques.push({
+          id: typeof to['id'] === 'string' && to['id'] ? to['id'] : `torque-${i + 1}`,
+          name: typeof to['name'] === 'string' ? to['name'] : `Torque ${i + 1}`,
+          enabled: to['enabled'] !== false,
+          linkId: to['linkId'] as MovingLinkId,
+          torqueNm: to['torqueNm'],
+          angleWindowDeg: parseAngleWindow(to['angleWindowDeg']),
+        });
+      }
+    }
+    const springs: SpringLoad[] = [];
+    if (Array.isArray(lr['springs'])) {
+      for (let i = 0; i < lr['springs'].length; i++) {
+        const item = lr['springs'][i];
+        if (!item || typeof item !== 'object') continue;
+        const so = item as Record<string, unknown>;
+        const anchorA = parseLoadAnchor(so['anchorA']);
+        const anchorB = parseLoadAnchor(so['anchorB']);
+        if (!anchorA || !anchorB) continue;
+        if (!isFiniteNum(so['stiffnessNPerMm']) || so['stiffnessNPerMm'] < 0) continue;
+        if (!isFiniteNum(so['freeLengthMm']) || so['freeLengthMm'] < 0) continue;
+        springs.push({
+          id: typeof so['id'] === 'string' && so['id'] ? so['id'] : `spring-${i + 1}`,
+          name: typeof so['name'] === 'string' ? so['name'] : `Spring ${i + 1}`,
+          enabled: so['enabled'] !== false,
+          anchorA,
+          anchorB,
+          stiffnessNPerMm: so['stiffnessNPerMm'],
+          freeLengthMm: so['freeLengthMm'],
+          ...(isFiniteNum(so['preloadN']) ? { preloadN: so['preloadN'] } : {}),
+        });
+      }
+    }
+    const linkInertias: Partial<Record<MovingLinkId, LinkInertiaProps>> = {};
+    if (lr['linkInertias'] && typeof lr['linkInertias'] === 'object') {
+      const liRaw = lr['linkInertias'] as Record<string, unknown>;
+      for (const linkId of ['crank', 'coupler1', 'rocker1', 'coupler2', 'rocker2'] as const) {
+        const entry = liRaw[linkId];
+        if (!entry || typeof entry !== 'object') continue;
+        const eo = entry as Record<string, unknown>;
+        const massKg = isFiniteNum(eo['massKg']) && eo['massKg'] >= 0 ? eo['massKg'] : 0;
+        const inertiaKgM2 =
+          isFiniteNum(eo['inertiaKgM2']) && eo['inertiaKgM2'] >= 0 ? eo['inertiaKgM2'] : 0;
+        const cgMode = eo['cgMode'] === 'custom' ? 'custom' : 'centroid';
+        const cgLocal =
+          Array.isArray(eo['cgLocal']) &&
+          eo['cgLocal'].length === 2 &&
+          isFiniteNum(eo['cgLocal'][0]) &&
+          isFiniteNum(eo['cgLocal'][1])
+            ? ([eo['cgLocal'][0], eo['cgLocal'][1]] as Vec2)
+            : undefined;
+        linkInertias[linkId] = {
+          massKg,
+          inertiaKgM2,
+          cgMode,
+          ...(cgLocal ? { cgLocal } : {}),
+        };
+      }
+    }
+    const gravityVec: Vec2 =
+      Array.isArray(lr['gravityVec']) &&
+      lr['gravityVec'].length === 2 &&
+      isFiniteNum(lr['gravityVec'][0]) &&
+      isFiniteNum(lr['gravityVec'][1])
+        ? [lr['gravityVec'][0], lr['gravityVec'][1]]
+        : [0, -G_STANDARD];
+
+    loads = {
+      forces,
+      torques,
+      springs,
+      gravityEnabled: lr['gravityEnabled'] === true,
+      gravityVec,
+      inertiaEnabled: lr['inertiaEnabled'] === true,
+      linkInertias,
+    };
+  }
+
+  let analysis: SessionAnalysis | undefined;
+  if (obj['analysis'] && typeof obj['analysis'] === 'object') {
+    const ar = obj['analysis'] as Record<string, unknown>;
+    const rpm = isFiniteNum(ar['rpm']) ? ar['rpm'] : 30;
+    let selectedSeries: AnalysisSeriesId[] | undefined;
+    if (Array.isArray(ar['selectedSeries'])) {
+      const valid = ar['selectedSeries'].filter(
+        (s): s is AnalysisSeriesId => typeof s === 'string' && VALID_SERIES_IDS.has(s),
+      );
+      if (valid.length > 0) selectedSeries = valid;
+    }
+    analysis = {
+      rpm,
+      ...(typeof ar['showVelocityVectors'] === 'boolean'
+        ? { showVelocityVectors: ar['showVelocityVectors'] }
+        : {}),
+      ...(isFiniteNum(ar['velocityScale']) && ar['velocityScale'] > 0
+        ? { velocityScale: ar['velocityScale'] }
+        : {}),
+      ...(selectedSeries ? { selectedSeries } : {}),
+    };
+  }
+
+  const extras: Partial<
+    Pick<SessionDocument, 'view' | 'target' | 'constraints' | 'loads' | 'analysis'>
+  > = {
     ...(view ? { view } : {}),
     ...(target ? { target } : {}),
     ...(constraints ? { constraints } : {}),
+    ...(loads ? { loads } : {}),
+    ...(analysis ? { analysis } : {}),
   };
 
   if (type === 'fourbar') {

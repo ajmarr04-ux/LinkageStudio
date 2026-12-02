@@ -12,3 +12,5 @@ export * from './target.js';
 export * from './metrics.js';
 export * from './import/index.js';
 export * from './atlasFormat.js';
+export * from './derivatives.js';
+export * from './kinetics.js';
