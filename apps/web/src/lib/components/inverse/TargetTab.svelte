@@ -151,7 +151,7 @@
 </script>
 
 <div class="inv-section">
-  <div class="subsection">
+  <div class="target-card">
     <div class="row-between">
       <h3>Target Path</h3>
       <span class="hint">Use the floating canvas toolbar to draw or move</span>
@@ -182,7 +182,7 @@
   </div>
 
   {#if inverse.target && resampled}
-    <div class="subsection">
+    <div class="target-card">
       <div class="stats-grid">
         <div>
           <span class="stat-k">Span</span>
@@ -759,6 +759,7 @@
     cursor: pointer;
   }
 
+  .target-card,
   .subsection {
     display: flex;
     flex-direction: column;
