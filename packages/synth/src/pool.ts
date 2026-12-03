@@ -8,6 +8,7 @@ import {
 import { isExactFourBarTarget } from './hybridExact.js';
 import {
   EFFORT_BUDGET_MS,
+  isIterativeMechanismType,
   type SynthesisCandidate,
   type SynthesisConstraints,
   type SynthesisOptions,
@@ -69,6 +70,7 @@ export class SynthesisWorkerPool {
   private workers: Worker[] = [];
   private runCounter = 0;
   private activeRunId = 0;
+  private cancelledRunId = 0;
   private atlasUrls = new Map<MechanismType, string>();
   private atlasStatuses = new Map<MechanismType, PoolAtlasStatus>();
   private openAtlasUrls = new Map<MechanismType, string>();
@@ -77,7 +79,7 @@ export class SynthesisWorkerPool {
   constructor(private readonly workerFactory: () => Worker) {}
 
   private ensureWorkers(count: number): Worker[] {
-    const targetCount = Math.max(1, Math.min(6, count));
+    const targetCount = Math.max(1, Math.min(12, count));
     while (this.workers.length < targetCount) {
       const w = this.workerFactory();
       this.workers.push(w);
@@ -213,6 +215,7 @@ export class SynthesisWorkerPool {
   cancel(): void {
     const id = this.activeRunId;
     if (id <= 0) return;
+    this.cancelledRunId = id;
     for (const w of this.workers) {
       const msg: WorkerInMessage = { type: 'cancel', runId: id };
       w.postMessage(msg);
@@ -453,8 +456,11 @@ export class SynthesisWorkerPool {
 
     const searchEvals = evalsByWorker.reduce((a, b) => a + b, 0);
 
+    const wasCancelled = this.cancelledRunId === runId;
+
     onProgress?.({
       stage: 'polish',
+      stageDetail: wasCancelled ? 'Finalizing partial results…' : 'LM local polish…',
       progress: 0.92,
       elapsedMs: performance.now() - startTime,
       evaluations: searchEvals,
@@ -463,11 +469,15 @@ export class SynthesisWorkerPool {
       candidates: [],
     });
 
-    // Polish top 10 distinct candidates PER mechanism type in parallel across workers
+    // Polish top distinct candidates PER mechanism type in parallel across workers
     const polishPromises = types.map((t, typeIdx) => {
       const wIndices = workersByType.get(t) ?? [];
       const rawForType = wIndices.flatMap((wi) => topRawByWorker[wi]!);
-      const topForPolish = dedupeSerializedRaw(rawForType, resampled.diagonal, 10, 0.02);
+      const maxKeep = wasCancelled ? 3 : isIterativeMechanismType(t) ? 3 : 10;
+      const topForPolish = dedupeSerializedRaw(rawForType, resampled.diagonal, maxKeep, 0.02);
+      if (topForPolish.length === 0) {
+        return Promise.resolve({ candidates: [] as SynthesisCandidate[], evaluations: 0 });
+      }
 
       return new Promise<{ candidates: SynthesisCandidate[]; evaluations: number }>(
         (resolve, reject) => {
@@ -494,6 +504,7 @@ export class SynthesisWorkerPool {
             rpm: options.rpm,
             physical: options.physical,
             rawList: topForPolish.map((r) => ({ x: r.x, branches: [...r.branches] })),
+            ...(wasCancelled ? { maxIterations: 0 } : {}),
           };
           w.postMessage(msg);
         },

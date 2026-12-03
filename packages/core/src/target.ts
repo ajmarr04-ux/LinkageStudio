@@ -72,11 +72,15 @@ export function defaultTargetPlacement(): TargetPlacement {
  */
 export function dedupePoints(points: readonly Vec2[], tol = 1e-6): Vec2[] {
   if (points.length === 0) return [];
-  const out: Vec2[] = [[points[0]![0], points[0]![1]]];
+  const out: Vec2[] = [];
   const tolSq = tol * tol;
-  for (let i = 1; i < points.length; i++) {
+  for (let i = 0; i < points.length; i++) {
     const p = points[i]!;
     if (!Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
+    if (out.length === 0) {
+      out.push([p[0], p[1]]);
+      continue;
+    }
     const prev = out[out.length - 1]!;
     const dx = p[0] - prev[0];
     const dy = p[1] - prev[1];
