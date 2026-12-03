@@ -3,6 +3,7 @@ export * from './prng.js';
 export * from './constraints.js';
 export * from './fitness.js';
 export * from './atlas.js';
+export * from './openAtlasSearch.js';
 export * from './jde.js';
 export * from './lm.js';
 export * from './rank.js';

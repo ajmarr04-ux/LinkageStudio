@@ -162,6 +162,8 @@ export interface SynthesisOptions {
 
 export interface SynthesisProgress {
   stage: 'atlas' | 'search' | 'polish' | 'done';
+  /** Optional human-readable sub-stage detail (e.g. open-atlas Tier 1 / Tier 2) */
+  stageDetail?: string;
   progress: number; // 0..1
   elapsedMs: number;
   evaluations: number;

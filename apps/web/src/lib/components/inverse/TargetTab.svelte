@@ -14,9 +14,32 @@
   import { inverse } from '../../state/inverse.svelte.js';
   import { studio } from '../../state/studio.svelte.js';
 
+  import type { Component } from 'svelte';
+
   let importKind = $state<'svg' | 'csv' | 'dxf'>('svg');
   let pasteText = $state('');
   let importError = $state<string | null>(null);
+
+  // Lazy-loaded image trace wizard modal (keeps @linkage-studio/trace out of initial JS bundle)
+  let showTraceModal = $state<boolean>(false);
+  let loadingTraceModal = $state<boolean>(false);
+  let TraceModalComponent = $state<Component<{ onClose: () => void }> | null>(null);
+
+  async function openTraceWizard() {
+    if (!TraceModalComponent) {
+      loadingTraceModal = true;
+      try {
+        const mod = await import('./ImageTraceModal.svelte');
+        TraceModalComponent = mod.default;
+      } catch (err) {
+        importError = err instanceof Error ? err.message : 'Failed to load image trace module';
+        return;
+      } finally {
+        loadingTraceModal = false;
+      }
+    }
+    showTraceModal = true;
+  }
 
   // SVG import staging
   let parsedSvg = $state<ParsedSVGDocument | null>(null);
@@ -555,7 +578,7 @@
   {/if}
 
   <div class="subsection">
-    <h4>Import Target (SVG / CSV / JSON / DXF)</h4>
+    <h4>Import Target (SVG / CSV / JSON / DXF / Image)</h4>
     <label class="file-drop">
       <input
         type="file"
@@ -565,6 +588,54 @@
       />
       <span>Choose SVG, CSV, JSON, or DXF file…</span>
     </label>
+
+    <button
+      type="button"
+      id="btn-open-image-trace"
+      class="trace-open-btn"
+      disabled={loadingTraceModal}
+      onclick={() => void openTraceWizard()}
+    >
+      {loadingTraceModal ? 'Loading Image Tracer…' : 'Trace from Photo / Scan…'}
+    </button>
+
+    {#if inverse.imageUnderlay}
+      <div class="import-box" id="image-underlay-controls">
+        <div class="row-between">
+          <span class="field-label">Traced Image Underlay</span>
+          <div class="btn-row">
+            <button
+              type="button"
+              id="btn-toggle-underlay"
+              onclick={() => inverse.toggleImageUnderlayVisible()}
+            >
+              {inverse.imageUnderlay.visible ? 'Hide' : 'Show'}
+            </button>
+            <button
+              type="button"
+              id="btn-clear-underlay"
+              class="btn-ghost"
+              onclick={() => inverse.clearImageUnderlay()}
+            >
+              Remove
+            </button>
+          </div>
+        </div>
+        <label class="field-row">
+          <span>Opacity ({Math.round(inverse.imageUnderlay.opacity * 100)}%)</span>
+          <input
+            type="range"
+            id="underlay-opacity-slider"
+            min="0"
+            max="1"
+            step="0.05"
+            value={inverse.imageUnderlay.opacity}
+            oninput={(e) =>
+              inverse.setImageUnderlayOpacity(Number((e.currentTarget as HTMLInputElement).value))}
+          />
+        </label>
+      </div>
+    {/if}
 
     {#if parsedSvg && importKind === 'svg'}
       <div class="import-box">
@@ -634,7 +705,27 @@
   </div>
 </div>
 
+{#if showTraceModal && TraceModalComponent}
+  <TraceModalComponent onClose={() => (showTraceModal = false)} />
+{/if}
+
 <style>
+  .trace-open-btn {
+    width: 100%;
+    padding: 7px 10px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, var(--bg-surface));
+    color: var(--text-primary);
+    cursor: pointer;
+  }
+
+  .trace-open-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 18%, var(--bg-surface));
+  }
+
   .inv-section {
     display: flex;
     flex-direction: column;

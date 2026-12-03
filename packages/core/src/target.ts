@@ -25,7 +25,7 @@ export interface TargetPrecisionPoint {
   phi?: number;
 }
 
-export type TargetSourceKind = 'spline' | 'freehand' | 'svg' | 'csv' | 'json' | 'dxf' | 'preset';
+export type TargetSourceKind = 'spline' | 'freehand' | 'svg' | 'csv' | 'json' | 'dxf' | 'preset' | 'image';
 
 export interface TargetPath {
   closed: boolean;

@@ -12,6 +12,7 @@ import {
   type Unit,
 } from '@linkage-studio/core';
 import type { JointId, ParamLocks } from '../state/studio.svelte.js';
+import type { ImageUnderlayState } from '../state/inverse.svelte.js';
 import { computeGridSpacingMm, worldToScreen, type Camera } from './camera.js';
 
 export type HoverTarget =
@@ -35,6 +36,7 @@ export interface RenderScene {
   hover: HoverTarget;
   draggingJoint: JointId | null;
   selectedJoint: JointId | null;
+  imageUnderlay?: ImageUnderlayState | null;
 }
 
 interface Palette {
@@ -216,6 +218,33 @@ function drawGroundSymbol(
   ctx.restore();
 }
 
+export function renderImageUnderlay(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  cam: Camera,
+  u: ImageUnderlayState | null | undefined,
+): void {
+  if (!u || !u.visible || u.opacity <= 0.001) return;
+  const [ox, oy] = worldToScreen(cam, u.originWorld[0], u.originWorld[1], width, height);
+  const scale = u.mmPerPx * cam.zoom;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(
+    RULER_SIZE,
+    RULER_SIZE,
+    Math.max(0, width - RULER_SIZE),
+    Math.max(0, height - RULER_SIZE),
+  );
+  ctx.clip();
+  ctx.globalAlpha = u.opacity;
+  ctx.translate(ox, oy);
+  ctx.rotate(-u.rotationRad);
+  ctx.scale(scale, scale);
+  ctx.drawImage(u.source, -u.originPx[0], -u.originPx[1], u.widthPx, u.heightPx);
+  ctx.restore();
+}
+
 export function renderCanvas(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -230,6 +259,10 @@ export function renderCanvas(
   // 1. Background
   ctx.fillStyle = pal.bg;
   ctx.fillRect(0, 0, width, height);
+
+  if (scene.imageUnderlay) {
+    renderImageUnderlay(ctx, width, height, cam, scene.imageUnderlay);
+  }
 
   // 2. Engineering Grid
   const { majorMm, minorMm } = computeGridSpacingMm(cam.zoom, scene.unit);

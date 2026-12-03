@@ -214,6 +214,9 @@ importers:
       '@linkage-studio/synth':
         specifier: workspace:*
         version: link:../../packages/synth
+      '@linkage-studio/trace':
+        specifier: workspace:*
+        version: link:../../packages/trace
     devDependencies:
       '@playwright/test':
         specifier: ^1.51.1
@@ -247,6 +250,19 @@ importers:
         version: 3.2.7(@types/node@22.20.7)(supports-color@7.2.0)
 
   packages/synth:
+    dependencies:
+      '@linkage-studio/core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
+      typescript:
+        specifier: ^5.8.2
+        version: 5.9.3
+      vitest:
+        specifier: ^3.0.8
+        version: 3.2.7(@types/node@22.20.7)(supports-color@7.2.0)
+
+  packages/trace:
     dependencies:
       '@linkage-studio/core':
         specifier: workspace:*

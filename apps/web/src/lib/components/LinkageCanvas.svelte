@@ -16,6 +16,7 @@
     formatHoverReadout,
     hitTestScene,
     renderCanvas,
+    renderImageUnderlay,
     type HoverTarget,
   } from '../canvas/renderer.js';
   import {
@@ -156,6 +157,10 @@
       ctx.fillRect(0, 0, width, height);
     }
 
+    if (studio.mode === 'inverse' && inverse.imageUnderlay) {
+      renderImageUnderlay(ctx, width, height, camera, inverse.imageUnderlay);
+    }
+
     renderInverseOverlay(ctx, width, height, camera, {
       mode: studio.mode,
       target: inverse.target,
@@ -249,6 +254,7 @@
     void inverse.target;
     void inverse.resampledTarget;
     void inverse.freehandDraft;
+    void inverse.imageUnderlay;
     void inverse.constraints;
     void inverse.selectedCandidate;
     void inverse.activePreviewMechanism;

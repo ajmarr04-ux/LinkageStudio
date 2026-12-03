@@ -224,7 +224,7 @@
       <div class="prog-header">
         <span class="stage-label">
           {#if inverse.stage === 'atlas'}
-            Stage 1: Atlas lookup…
+            {inverse.stageDetail ?? 'Stage 1: Atlas lookup…'}
           {:else if inverse.stage === 'search'}
             Stage 2: Global jDE search…
           {:else if inverse.stage === 'polish'}

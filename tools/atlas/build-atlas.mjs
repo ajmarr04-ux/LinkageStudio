@@ -118,13 +118,26 @@ if (!isMainThread) {
       signatures: chunk.signatures,
       params: chunk.params,
       branches: chunk.branches,
+      openDescriptors: chunk.openDescriptors,
     },
-    [chunk.signatures.buffer, chunk.params.buffer, chunk.branches.buffer],
+    [
+      chunk.signatures.buffer,
+      chunk.params.buffer,
+      chunk.branches.buffer,
+      chunk.openDescriptors.buffer,
+    ],
   );
   process.exit(0);
 }
 
-async function generateOneType(mechanismType, targetCount, opts, bundleUrl, encodeMechanismAtlasBinary) {
+async function generateOneType(
+  mechanismType,
+  targetCount,
+  opts,
+  bundleUrl,
+  encodeMechanismAtlasBinary,
+  encodeOpenAtlasBinary,
+) {
   const t0 = performance.now();
   const typeIndex = Math.max(0, ALL_TYPES.indexOf(mechanismType));
   const typeSeedOffset = typeIndex * 10007;
@@ -161,16 +174,19 @@ async function generateOneType(mechanismType, targetCount, opts, bundleUrl, enco
   const totalCount = chunks.reduce((acc, c) => acc + c.count, 0);
 
   const sigDim = 12;
+  const openEntryBytes = 17;
   const paramCount = PARAM_COUNTS[mechanismType];
   const allSigs = new Uint8Array(totalCount * sigDim);
   const allParams = new Float32Array(totalCount * paramCount);
   const allBranches = new Int8Array(totalCount);
+  const allOpenDesc = new Uint8Array(totalCount * openEntryBytes);
 
   let offset = 0;
   for (const c of chunks) {
     allSigs.set(c.signatures, offset * sigDim);
     allParams.set(c.params, offset * paramCount);
     allBranches.set(c.branches, offset);
+    allOpenDesc.set(c.openDescriptors, offset * openEntryBytes);
     offset += c.count;
   }
 
@@ -182,15 +198,27 @@ async function generateOneType(mechanismType, targetCount, opts, bundleUrl, enco
   const binPath = join(opts.outDir, fileName);
   writeFileSync(binPath, binary);
 
+  const openBinary = encodeOpenAtlasBinary(mechanismType, allOpenDesc, totalCount, baseSeed);
+  const openSha256 = createHash('sha256').update(openBinary).digest('hex');
+  const openGzipped = gzipSync(openBinary, { level: 9 });
+  const openFileName = `${mechanismType}.open.bin`;
+  writeFileSync(join(opts.outDir, openFileName), openBinary);
+
   const elapsedSec = ((performance.now() - t0) / 1000).toFixed(2);
   const rawMB = (binary.byteLength / (1024 * 1024)).toFixed(2);
   const gzMB = (gzipped.byteLength / (1024 * 1024)).toFixed(2);
+  const openRawMB = (openBinary.byteLength / (1024 * 1024)).toFixed(2);
+  const openGzMB = (openGzipped.byteLength / (1024 * 1024)).toFixed(2);
   console.log(
-    `  ${mechanismType}: ${totalCount.toLocaleString()} entries in ${elapsedSec}s (${rawMB} MB raw, ${gzMB} MB gzip)`,
+    `  ${mechanismType}: ${totalCount.toLocaleString()} entries in ${elapsedSec}s (${rawMB} MB raw, ${gzMB} MB gzip; open ${openRawMB} MB raw, ${openGzMB} MB gzip)`,
   );
 
   if (gzipped.byteLength > 3 * 1024 * 1024) {
     console.error(`ERROR: ${mechanismType} atlas gzip size (${gzMB} MB) exceeds 3.00 MB budget!`);
+    process.exit(1);
+  }
+  if (openGzipped.byteLength > 3 * 1024 * 1024) {
+    console.error(`ERROR: ${mechanismType} open atlas gzip size (${openGzMB} MB) exceeds 3.00 MB budget!`);
     process.exit(1);
   }
 
@@ -203,6 +231,10 @@ async function generateOneType(mechanismType, targetCount, opts, bundleUrl, enco
     rawBytes: binary.byteLength,
     gzipBytes: gzipped.byteLength,
     sha256,
+    openFile: openFileName,
+    openRawBytes: openBinary.byteLength,
+    openGzipBytes: openGzipped.byteLength,
+    openSha256,
   };
 }
 
@@ -216,6 +248,7 @@ async function main() {
 
   const tmpBundle = join(tmpdir(), `linkage-atlas-gen-${process.pid}.mjs`);
   const tmpCore = join(tmpdir(), `linkage-core-atlas-${process.pid}.mjs`);
+  const tmpOpen = join(tmpdir(), `linkage-core-open-atlas-${process.pid}.mjs`);
 
   await build({
     entryPoints: [join(ROOT, 'packages/synth/src/atlasGen.ts')],
@@ -236,8 +269,18 @@ async function main() {
     target: 'node22',
   });
 
+  await build({
+    entryPoints: [join(ROOT, 'packages/core/src/openAtlas.ts')],
+    outfile: tmpOpen,
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    target: 'node22',
+  });
+
   const bundleUrl = pathToFileURL(tmpBundle).href;
   const { encodeMechanismAtlasBinary } = await import(pathToFileURL(tmpCore).href);
+  const { encodeOpenAtlasBinary } = await import(pathToFileURL(tmpOpen).href);
 
   mkdirSync(opts.outDir, { recursive: true });
   const atlases = {};
@@ -251,6 +294,7 @@ async function main() {
       opts,
       bundleUrl,
       encodeMechanismAtlasBinary,
+      encodeOpenAtlasBinary,
     );
   }
 
@@ -266,6 +310,7 @@ async function main() {
 
   rmSync(tmpBundle, { force: true });
   rmSync(tmpCore, { force: true });
+  rmSync(tmpOpen, { force: true });
 }
 
 main().catch((err) => {

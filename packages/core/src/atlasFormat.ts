@@ -119,6 +119,10 @@ export interface AtlasManifestEntry {
   rawBytes?: number;
   gzipBytes?: number;
   sha256?: string;
+  openFile?: string;
+  openRawBytes?: number;
+  openGzipBytes?: number;
+  openSha256?: string;
 }
 
 export interface AtlasManifest {

@@ -5,10 +5,12 @@ import {
   type MechanismAtlasData,
   type MechanismConfig,
   type MechanismType,
+  type OpenAtlasData,
   type ResampledTarget,
   type TargetPath,
 } from '@linkage-studio/core';
 import { lookupAtlasSeeds, type AtlasSeed } from './atlas.js';
+import { lookupOpenAtlasSeeds } from './openAtlasSearch.js';
 import {
   branchesOfMechanism,
   deriveSearchBoundsForMechanism,
@@ -37,6 +39,7 @@ export interface RunMechanismSynthesisParams {
   constraints: SynthesisConstraints;
   options: SynthesisOptions;
   atlas?: MechanismAtlasData | FourBarAtlasData | null;
+  openAtlas?: OpenAtlasData | null;
   onProgress?: (progress: SynthesisProgress) => void;
   shouldCancel?: () => boolean;
 }
@@ -46,6 +49,7 @@ export interface RunFourBarSynthesisParams {
   constraints: SynthesisConstraints;
   options: SynthesisOptions;
   atlas?: FourBarAtlasData | MechanismAtlasData | null;
+  openAtlas?: OpenAtlasData | null;
   onProgress?: (progress: SynthesisProgress) => void;
   shouldCancel?: () => boolean;
 }
@@ -79,7 +83,7 @@ export function preprocessTargetForSynthesis(target: TargetPath): ResampledTarge
 export function runMechanismSynthesis(
   params: RunMechanismSynthesisParams,
 ): RunFourBarSynthesisResult {
-  const { mechanismType, target, constraints, options, atlas, onProgress, shouldCancel } = params;
+  const { mechanismType, target, constraints, options, atlas, openAtlas, onProgress, shouldCancel } = params;
   if (isExactFourBarTarget(mechanismType, target)) {
     return runHybridExactSynthesis(target, constraints, options, onProgress, shouldCancel);
   }
@@ -104,11 +108,12 @@ export function runMechanismSynthesis(
   const searchBudgetMs = Math.max(250, budgetMs * 0.88);
   const popSize = 10 * dim; // 90 for 4-bar, 150 for 6-bar
 
-  // Stage 1: Atlas lookup (closed targets with a path)
+  // Stage 1: Atlas lookup (closed targets via Fourier signatures; open targets via 2-tier curvature + turning FFT)
   let atlasSeeds: AtlasSeed[] = [];
   if (atlas && resampled.closed && evaluator.hasPath) {
     onProgress?.({
       stage: 'atlas',
+      stageDetail: 'Scanning shape atlas…',
       progress: 0.02,
       elapsedMs: performance.now() - startTime,
       evaluations: evaluator.evaluations,
@@ -117,6 +122,25 @@ export function runMechanismSynthesis(
       candidates: [],
     });
     atlasSeeds = lookupAtlasSeeds(atlas, resampled, evaluator, 500, 200);
+  } else if (atlas && openAtlas && !resampled.closed && evaluator.hasPath) {
+    atlasSeeds = lookupOpenAtlasSeeds(atlas, openAtlas, resampled, evaluator, {
+      rawTarget: target,
+      onStage: (tier) => {
+        onProgress?.({
+          stage: 'atlas',
+          stageDetail:
+            tier === 'tier1'
+              ? 'Open atlas Tier 1: curvature filter…'
+              : 'Open atlas Tier 2: sub-arc FFT match…',
+          progress: tier === 'tier1' ? 0.02 : 0.05,
+          elapsedMs: performance.now() - startTime,
+          evaluations: evaluator.evaluations,
+          bestRmsMm: null,
+          bestFeasible: false,
+          candidates: [],
+        });
+      },
+    });
   }
 
   // Stage 2: jDE global search

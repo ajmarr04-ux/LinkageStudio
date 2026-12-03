@@ -71,6 +71,8 @@ export class SynthesisWorkerPool {
   private activeRunId = 0;
   private atlasUrls = new Map<MechanismType, string>();
   private atlasStatuses = new Map<MechanismType, PoolAtlasStatus>();
+  private openAtlasUrls = new Map<MechanismType, string>();
+  private openAtlasStatuses = new Map<MechanismType, PoolAtlasStatus>();
 
   constructor(private readonly workerFactory: () => Worker) {}
 
@@ -81,6 +83,10 @@ export class SynthesisWorkerPool {
       this.workers.push(w);
       for (const [mechType, url] of this.atlasUrls.entries()) {
         const msg: WorkerInMessage = { type: 'load-atlas', mechanismType: mechType, url };
+        w.postMessage(msg);
+      }
+      for (const [mechType, url] of this.openAtlasUrls.entries()) {
+        const msg: WorkerInMessage = { type: 'load-open-atlas', mechanismType: mechType, url };
         w.postMessage(msg);
       }
     }
@@ -118,8 +124,43 @@ export class SynthesisWorkerPool {
     });
   }
 
+  /**
+   * Lazy-load an open-target curvature-budget atlas binary (.open.bin) into worker memory.
+   */
+  async loadOpenAtlas(mechanismType: MechanismType, url: string): Promise<PoolAtlasStatus> {
+    this.openAtlasUrls.set(mechanismType, url);
+    const workers = this.ensureWorkers(this.defaultWorkerCount());
+    return new Promise((resolve) => {
+      let resolved = false;
+      for (const w of workers) {
+        const onMsg = (ev: MessageEvent<WorkerOutMessage>) => {
+          if (ev.data.type === 'open-atlas-status' && ev.data.mechanismType === mechanismType) {
+            w.removeEventListener('message', onMsg);
+            const status: PoolAtlasStatus = {
+              loaded: ev.data.loaded,
+              count: ev.data.count,
+              error: ev.data.error,
+            };
+            this.openAtlasStatuses.set(mechanismType, status);
+            if (!resolved) {
+              resolved = true;
+              resolve(status);
+            }
+          }
+        };
+        w.addEventListener('message', onMsg);
+        const msg: WorkerInMessage = { type: 'load-open-atlas', mechanismType, url };
+        w.postMessage(msg);
+      }
+    });
+  }
+
   getAtlasStatus(mechanismType: MechanismType = 'fourbar'): PoolAtlasStatus {
     return this.atlasStatuses.get(mechanismType) ?? { loaded: false, count: 0 };
+  }
+
+  getOpenAtlasStatus(mechanismType: MechanismType = 'fourbar'): PoolAtlasStatus {
+    return this.openAtlasStatuses.get(mechanismType) ?? { loaded: false, count: 0 };
   }
 
   private defaultWorkerCount(): number {
@@ -298,7 +339,18 @@ export class SynthesisWorkerPool {
           const data = ev.data;
           if ('runId' in data && data.runId !== undefined && data.runId !== runId) return;
 
-          if (data.type === 'island-progress') {
+          if (data.type === 'atlas-progress') {
+            onProgress?.({
+              stage: 'atlas',
+              stageDetail: data.stageDetail,
+              progress: data.progress,
+              elapsedMs: performance.now() - startTime,
+              evaluations: evalsByWorker.reduce((a, b) => a + b, 0),
+              bestRmsMm: null,
+              bestFeasible: false,
+              candidates: [],
+            });
+          } else if (data.type === 'island-progress') {
             evalsByWorker[assign.workerIdx] = data.evaluations;
             topRawByWorker[assign.workerIdx] = data.topRaw;
             if (data.previewCandidate) {
@@ -336,6 +388,7 @@ export class SynthesisWorkerPool {
         w.addEventListener('message', handler);
 
         const atlasLoaded = this.getAtlasStatus(assign.mechanismType).loaded;
+        const openAtlasLoaded = this.getOpenAtlasStatus(assign.mechanismType).loaded;
         const startMsg: WorkerInMessage = {
           type: 'start-island',
           runId,
@@ -350,6 +403,7 @@ export class SynthesisWorkerPool {
           searchBudgetMs,
           maxEvaluations: options.maxEvaluations,
           useAtlas: atlasLoaded,
+          useOpenAtlas: openAtlasLoaded,
         };
         w.postMessage(startMsg);
       }

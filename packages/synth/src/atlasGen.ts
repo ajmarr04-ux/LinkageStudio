@@ -1,14 +1,17 @@
 import {
   atlasParamCountForType,
+  computeCurveCurvatureDescriptor,
   computeShapeSignatureFromSpectrum,
   createErrorScratch,
   degToRad,
   encodeFourBarAtlasBinary,
   encodeMechanismAtlasBinary,
+  encodeOpenAtlasBinary,
   fftInPlace,
   FOURBAR_ATLAS_PARAM_COUNT,
   getFFTPlan,
   isFourBarCrankGrashofFast,
+  OPEN_ENTRY_BYTES,
   packTwoBranches,
   resampleFloat64CurveArcLength,
   SIGNATURE_DIM,
@@ -25,6 +28,7 @@ import {
   type MechanismAtlasData,
   type MechanismConfig,
   type MechanismType,
+  type OpenAtlasData,
 } from '@linkage-studio/core';
 import { SeededRNG } from './prng.js';
 
@@ -45,6 +49,8 @@ export interface GeneratedAtlasChunk {
   signatures: Uint8Array;
   params: Float32Array;
   branches: Int8Array;
+  /** Length = count * 17: Tier-1 curvature-budget descriptors for open-target matching */
+  openDescriptors: Uint8Array;
 }
 
 function makeBucketKey(sigBuf: Uint8Array): number {
@@ -108,6 +114,7 @@ export function generateFourBarAtlasChunk(options: GenerateAtlasOptions): Genera
   const signatures = new Uint8Array(targetCount * SIGNATURE_DIM);
   const params = new Float32Array(targetCount * FOURBAR_ATLAS_PARAM_COUNT);
   const branches = new Int8Array(targetCount);
+  const openDescriptors = new Uint8Array(targetCount * OPEN_ENTRY_BYTES);
   const sigBuf = new Uint8Array(SIGNATURE_DIM);
   const buckets = new Map<number, number[]>();
 
@@ -174,6 +181,14 @@ export function generateFourBarAtlasChunk(options: GenerateAtlasOptions): Genera
       if (isDuplicateSignature(buckets, key, signatures, sigBuf, dedupeL2Sq)) continue;
 
       signatures.set(sigBuf, count * SIGNATURE_DIM);
+      computeCurveCurvatureDescriptor(
+        scratch.resX,
+        scratch.resY,
+        n,
+        true,
+        openDescriptors,
+        count * OPEN_ENTRY_BYTES,
+      );
       const pOff = count * FOURBAR_ATLAS_PARAM_COUNT;
       params[pOff] = a;
       params[pOff + 1] = b;
@@ -198,6 +213,7 @@ export function generateFourBarAtlasChunk(options: GenerateAtlasOptions): Genera
     signatures: signatures.subarray(0, count * SIGNATURE_DIM),
     params: params.subarray(0, count * FOURBAR_ATLAS_PARAM_COUNT),
     branches: branches.subarray(0, count),
+    openDescriptors: openDescriptors.subarray(0, count * OPEN_ENTRY_BYTES),
   };
 }
 
@@ -238,6 +254,7 @@ function generateSixBarAtlasChunk(
   const signatures = new Uint8Array(targetCount * SIGNATURE_DIM);
   const params = new Float32Array(targetCount * paramCount);
   const branches = new Int8Array(targetCount);
+  const openDescriptors = new Uint8Array(targetCount * OPEN_ENTRY_BYTES);
   const sigBuf = new Uint8Array(SIGNATURE_DIM);
   const buckets = new Map<number, number[]>();
 
@@ -335,6 +352,14 @@ function generateSixBarAtlasChunk(
       if (isDuplicateSignature(buckets, key, signatures, sigBuf, dedupeL2Sq)) continue;
 
       signatures.set(sigBuf, count * SIGNATURE_DIM);
+      computeCurveCurvatureDescriptor(
+        scratch.resX,
+        scratch.resY,
+        n,
+        true,
+        openDescriptors,
+        count * OPEN_ENTRY_BYTES,
+      );
       const pOff = count * paramCount;
       params[pOff] = o6x;
       params[pOff + 1] = o6y;
@@ -365,6 +390,7 @@ function generateSixBarAtlasChunk(
     signatures: signatures.subarray(0, count * SIGNATURE_DIM),
     params: params.subarray(0, count * paramCount),
     branches: branches.subarray(0, count),
+    openDescriptors: openDescriptors.subarray(0, count * OPEN_ENTRY_BYTES),
   };
 }
 
@@ -399,6 +425,7 @@ export function generateCatalogueSixBarAtlasChunk(
   const signatures = new Uint8Array(targetCount * SIGNATURE_DIM);
   const params = new Float32Array(targetCount * paramCount);
   const branches = new Int8Array(targetCount);
+  const openDescriptors = new Uint8Array(targetCount * OPEN_ENTRY_BYTES);
   const sigBuf = new Uint8Array(SIGNATURE_DIM);
   const buckets = new Map<number, number[]>();
 
@@ -619,6 +646,14 @@ export function generateCatalogueSixBarAtlasChunk(
 
     const sigOff = count * SIGNATURE_DIM;
     signatures.set(sigBuf, sigOff);
+    computeCurveCurvatureDescriptor(
+      scratch.resX,
+      scratch.resY,
+      n,
+      true,
+      openDescriptors,
+      count * OPEN_ENTRY_BYTES,
+    );
     const pOff = count * paramCount;
     for (let j = 0; j < paramCount; j++) {
       params[pOff + j] = pRow[j]!;
@@ -640,6 +675,8 @@ export function generateCatalogueSixBarAtlasChunk(
     signatures: count === targetCount ? signatures : signatures.slice(0, count * SIGNATURE_DIM),
     params: count === targetCount ? params : params.slice(0, count * paramCount),
     branches: count === targetCount ? branches : branches.slice(0, count),
+    openDescriptors:
+      count === targetCount ? openDescriptors : openDescriptors.slice(0, count * OPEN_ENTRY_BYTES),
   };
 }
 
@@ -654,7 +691,7 @@ export function generateMechanismAtlasChunk(
 }
 
 /**
- * Convenience helper to generate an in-memory MechanismAtlasData (e.g. for tests).
+ * Convenience helper to generate an in-memory MechanismAtlasData + OpenAtlasData (e.g. for tests).
  */
 export function buildMechanismAtlasInMemory(
   mechanismType: MechanismType,
@@ -662,6 +699,8 @@ export function buildMechanismAtlasInMemory(
 ): {
   data: MechanismAtlasData;
   binary: Uint8Array;
+  openData: OpenAtlasData;
+  openBinary: Uint8Array;
 } {
   const chunk = generateMechanismAtlasChunk(mechanismType, options);
   const binary = encodeMechanismAtlasBinary(
@@ -669,6 +708,12 @@ export function buildMechanismAtlasInMemory(
     chunk.signatures,
     chunk.params,
     chunk.branches,
+    options.seed,
+  );
+  const openBinary = encodeOpenAtlasBinary(
+    mechanismType,
+    chunk.openDescriptors,
+    chunk.count,
     options.seed,
   );
   return {
@@ -684,6 +729,15 @@ export function buildMechanismAtlasInMemory(
       branches: chunk.branches,
     },
     binary,
+    openData: {
+      version: 1,
+      mechanismType,
+      seed: options.seed,
+      count: chunk.count,
+      entryBytes: OPEN_ENTRY_BYTES,
+      descriptors: chunk.openDescriptors,
+    },
+    openBinary,
   };
 }
 
@@ -693,12 +747,20 @@ export function buildMechanismAtlasInMemory(
 export function buildFourBarAtlasInMemory(options: GenerateAtlasOptions): {
   data: FourBarAtlasData;
   binary: Uint8Array;
+  openData: OpenAtlasData;
+  openBinary: Uint8Array;
 } {
   const chunk = generateFourBarAtlasChunk(options);
   const binary = encodeFourBarAtlasBinary(
     chunk.signatures,
     chunk.params,
     chunk.branches,
+    options.seed,
+  );
+  const openBinary = encodeOpenAtlasBinary(
+    'fourbar',
+    chunk.openDescriptors,
+    chunk.count,
     options.seed,
   );
   return {
@@ -712,5 +774,14 @@ export function buildFourBarAtlasInMemory(options: GenerateAtlasOptions): {
       branches: chunk.branches,
     },
     binary,
+    openData: {
+      version: 1,
+      mechanismType: 'fourbar',
+      seed: options.seed,
+      count: chunk.count,
+      entryBytes: OPEN_ENTRY_BYTES,
+      descriptors: chunk.openDescriptors,
+    },
+    openBinary,
   };
 }

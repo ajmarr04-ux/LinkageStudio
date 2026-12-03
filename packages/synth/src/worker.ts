@@ -1,14 +1,17 @@
 import {
   decodeMechanismAtlasBinary,
+  decodeOpenAtlasBinary,
   type Branch,
   type MechanismAtlasData,
   type MechanismConfig,
   type MechanismType,
+  type OpenAtlasData,
   type SessionLoads,
   type SessionPhysical,
   type TargetPath,
 } from '@linkage-studio/core';
-import { lookupAtlasSeeds } from './atlas.js';
+import { lookupAtlasSeeds, type AtlasSeed } from './atlas.js';
+import { lookupOpenAtlasSeeds } from './openAtlasSearch.js';
 import { deriveSearchBoundsForMechanism, dimForMechanismType } from './constraints.js';
 import { copyFitness, createEmptyFitness, MechanismEvaluator } from './fitness.js';
 import { runHybridExactSynthesis } from './hybridExact.js';
@@ -35,6 +38,11 @@ export type WorkerInMessage =
       url: string;
     }
   | {
+      type: 'load-open-atlas';
+      mechanismType: MechanismType;
+      url: string;
+    }
+  | {
       type: 'start-island';
       runId: number;
       mechanismType: MechanismType;
@@ -48,6 +56,7 @@ export type WorkerInMessage =
       searchBudgetMs: number;
       maxEvaluations?: number;
       useAtlas: boolean;
+      useOpenAtlas?: boolean;
     }
   | {
       type: 'run-exact';
@@ -100,6 +109,20 @@ export type WorkerOutMessage =
       loaded: boolean;
       count: number;
       error?: string;
+    }
+  | {
+      type: 'open-atlas-status';
+      mechanismType: MechanismType;
+      loaded: boolean;
+      count: number;
+      error?: string;
+    }
+  | {
+      type: 'atlas-progress';
+      runId: number;
+      mechanismType: MechanismType;
+      stageDetail: string;
+      progress: number;
     }
   | {
       type: 'island-progress';
@@ -161,6 +184,7 @@ export type WorkerOutMessage =
     };
 
 const cachedAtlases = new Map<MechanismType, { url: string; data: MechanismAtlasData }>();
+const cachedOpenAtlases = new Map<MechanismType, { url: string; data: OpenAtlasData }>();
 let activeRunId = 0;
 let cancelledRunId = -1;
 let pendingMigrants: Array<{ x: Float64Array; branches: Branch[] }> = [];
@@ -212,6 +236,49 @@ async function handleLoadAtlas(mechanismType: MechanismType, url: string): Promi
   }
 }
 
+async function handleLoadOpenAtlas(mechanismType: MechanismType, url: string): Promise<void> {
+  const existing = cachedOpenAtlases.get(mechanismType);
+  if (existing && existing.url === url) {
+    post({
+      type: 'open-atlas-status',
+      mechanismType,
+      loaded: true,
+      count: existing.data.count,
+    });
+    return;
+  }
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) {
+      post({
+        type: 'open-atlas-status',
+        mechanismType,
+        loaded: false,
+        count: 0,
+        error: `HTTP ${resp.status}`,
+      });
+      return;
+    }
+    const buf = await resp.arrayBuffer();
+    const data = decodeOpenAtlasBinary(buf);
+    cachedOpenAtlases.set(mechanismType, { url, data });
+    post({
+      type: 'open-atlas-status',
+      mechanismType,
+      loaded: true,
+      count: data.count,
+    });
+  } catch (err) {
+    post({
+      type: 'open-atlas-status',
+      mechanismType,
+      loaded: false,
+      count: 0,
+      error: err instanceof Error ? err.message : 'Failed to load open atlas',
+    });
+  }
+}
+
 function serializeTopRaw(
   island: JDEIsland,
   scaleRef: number,
@@ -254,10 +321,36 @@ function runIslandAsync(msg: Extract<WorkerInMessage, { type: 'start-island' }>)
   );
 
   const atlas = cachedAtlases.get(mechType)?.data ?? null;
-  const atlasSeeds =
-    msg.useAtlas && atlas && resampled.closed && evaluator.hasPath
-      ? lookupAtlasSeeds(atlas, resampled, evaluator, 500, 200)
-      : [];
+  const openAtlas = cachedOpenAtlases.get(mechType)?.data ?? null;
+  let atlasSeeds: AtlasSeed[] = [];
+  if (msg.useAtlas && atlas && resampled.closed && evaluator.hasPath) {
+    atlasSeeds = lookupAtlasSeeds(atlas, resampled, evaluator, 500, 200);
+  } else if (
+    msg.useAtlas &&
+    msg.useOpenAtlas &&
+    atlas &&
+    openAtlas &&
+    !resampled.closed &&
+    evaluator.hasPath
+  ) {
+    atlasSeeds = lookupOpenAtlasSeeds(atlas, openAtlas, resampled, evaluator, {
+      rawTarget: msg.target,
+      onStage: (tier) => {
+        if (msg.islandIndex === 0) {
+          post({
+            type: 'atlas-progress',
+            runId: msg.runId,
+            mechanismType: mechType,
+            stageDetail:
+              tier === 'tier1'
+                ? 'Open atlas Tier 1: curvature filter…'
+                : 'Open atlas Tier 2: sub-arc FFT match…',
+            progress: tier === 'tier1' ? 0.03 : 0.07,
+          });
+        }
+      },
+    });
+  }
 
   const staggeredSeeds =
     msg.islandIndex === 0
@@ -424,6 +517,8 @@ self.onmessage = (event: MessageEvent<WorkerInMessage>) => {
   try {
     if (msg.type === 'load-atlas') {
       void handleLoadAtlas(msg.mechanismType, msg.url);
+    } else if (msg.type === 'load-open-atlas') {
+      void handleLoadOpenAtlas(msg.mechanismType, msg.url);
     } else if (msg.type === 'start-island') {
       runIslandAsync(msg);
     } else if (msg.type === 'run-exact') {

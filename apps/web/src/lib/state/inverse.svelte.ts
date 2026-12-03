@@ -77,6 +77,18 @@ export interface AtlasStatusState {
   error?: string;
 }
 
+export interface ImageUnderlayState {
+  source: HTMLCanvasElement | HTMLImageElement | ImageBitmap;
+  widthPx: number;
+  heightPx: number;
+  originPx: Vec2;
+  originWorld: Vec2;
+  mmPerPx: number;
+  rotationRad: number;
+  opacity: number;
+  visible: boolean;
+}
+
 function defaultOvalControlPoints(): Vec2[] {
   return [
     [25, 65],
@@ -134,6 +146,7 @@ class InverseStore {
   sessionPhysicalProvider: (() => SessionPhysical | null) | null = null;
   target = $state<TargetPath | null>(makeSplineTarget(defaultOvalControlPoints(), true));
   freehandDraft = $state<Vec2[]>([]);
+  imageUnderlay = $state<ImageUnderlayState | null>(null);
   constraints = $state<SynthesisConstraints>(defaultSynthesisConstraints());
 
   selectedMechanismTypes = $state<MechanismType[]>(['fourbar']);
@@ -143,6 +156,7 @@ class InverseStore {
 
   running = $state<boolean>(false);
   stage = $state<'idle' | 'atlas' | 'search' | 'polish' | 'done'>('idle');
+  stageDetail = $state<string | null>(null);
   progress = $state<number>(0);
   elapsedMs = $state<number>(0);
   evaluations = $state<number>(0);
@@ -176,6 +190,8 @@ class InverseStore {
     actuatorFourBar: { state: 'idle', count: 0 },
     custom: { state: 'idle', count: 0 },
   });
+
+  openAtlasStatuses = $state<Partial<Record<MechanismType, AtlasStatusState>>>({});
 
   private pool: SynthesisWorkerPool | null = null;
 
@@ -380,6 +396,66 @@ class InverseStore {
         }
       }),
     );
+  }
+
+  async ensureOpenAtlasLoaded(type?: MechanismType): Promise<void> {
+    const typesToLoad: MechanismType[] = type ? [type] : this.selectedMechanismTypes;
+    const base = import.meta.env.BASE_URL || '/';
+    const prefix = base.endsWith('/') ? base : `${base}/`;
+
+    await Promise.all(
+      typesToLoad.map(async (mechType) => {
+        const cur = this.openAtlasStatuses[mechType];
+        if (cur && (cur.state === 'loading' || cur.state === 'ready')) return;
+        this.openAtlasStatuses = {
+          ...this.openAtlasStatuses,
+          [mechType]: { state: 'loading', count: 0 },
+        };
+        try {
+          const url = `${prefix}atlas/${mechType}.open.bin`;
+          const res = await this.getPool().loadOpenAtlas(mechType, url);
+          this.openAtlasStatuses = {
+            ...this.openAtlasStatuses,
+            [mechType]: res.loaded
+              ? { state: 'ready', count: res.count }
+              : { state: 'unavailable', count: 0, error: res.error },
+          };
+        } catch (err) {
+          this.openAtlasStatuses = {
+            ...this.openAtlasStatuses,
+            [mechType]: {
+              state: 'unavailable',
+              count: 0,
+              error: err instanceof Error ? err.message : 'Open atlas unavailable',
+            },
+          };
+        }
+      }),
+    );
+  }
+
+  setImageUnderlay(underlay: ImageUnderlayState | null): void {
+    this.imageUnderlay = underlay;
+  }
+
+  setImageUnderlayOpacity(opacity: number): void {
+    if (!this.imageUnderlay) return;
+    this.imageUnderlay = {
+      ...this.imageUnderlay,
+      opacity: Math.max(0, Math.min(1, opacity)),
+    };
+  }
+
+  toggleImageUnderlayVisible(): void {
+    if (!this.imageUnderlay) return;
+    this.imageUnderlay = {
+      ...this.imageUnderlay,
+      visible: !this.imageUnderlay.visible,
+    };
+  }
+
+  clearImageUnderlay(): void {
+    this.imageUnderlay = null;
   }
 
   // ---- Target editing ----
@@ -925,6 +1001,7 @@ class InverseStore {
     this.lastError = null;
     this.running = true;
     this.stage = 'atlas';
+    this.stageDetail = !this.target.closed ? 'Loading open-target atlas…' : 'Loading shape atlas…';
     this.progress = 0.01;
     this.elapsedMs = 0;
     this.evaluations = 0;
@@ -933,7 +1010,11 @@ class InverseStore {
     this.selectedCandidateId = null;
     this.selectedCognateIndex = null;
 
-    await this.ensureAtlasLoaded();
+    if (!this.target.closed) {
+      await Promise.all([this.ensureAtlasLoaded(), this.ensureOpenAtlasLoaded()]);
+    } else {
+      await this.ensureAtlasLoaded();
+    }
 
     const budgetMs =
       this.customBudgetSec !== null && this.customBudgetSec > 0
@@ -960,6 +1041,7 @@ class InverseStore {
         },
         (prog) => {
           this.stage = prog.stage;
+          this.stageDetail = prog.stageDetail ?? null;
           this.progress = prog.progress;
           this.elapsedMs = prog.elapsedMs;
           this.evaluations = prog.evaluations;
@@ -983,6 +1065,7 @@ class InverseStore {
       this.elapsedMs = result.elapsedMs;
       this.progress = 1;
       this.stage = 'done';
+      this.stageDetail = null;
       if (result.candidates.length > 0) {
         this.selectedCandidateId = result.candidates[0]!.id;
         this.selectedCognateIndex = null;

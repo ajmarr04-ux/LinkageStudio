@@ -12,7 +12,8 @@
   },
   "dependencies": {
     "@linkage-studio/core": "workspace:*",
-    "@linkage-studio/synth": "workspace:*"
+    "@linkage-studio/synth": "workspace:*",
+    "@linkage-studio/trace": "workspace:*"
   },
   "devDependencies": {
     "@playwright/test": "^1.51.1",
