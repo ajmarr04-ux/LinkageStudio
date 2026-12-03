@@ -1201,9 +1201,12 @@ class InverseStore {
 
   // ---- Synthesis execution ----
 
+  private cancelRequested = false;
+
   async startSynthesis(): Promise<void> {
     if (!this.canRunSynthesis || !this.target) return;
     this.lastError = null;
+    this.cancelRequested = false;
     this.running = true;
     this.stage = 'atlas';
     this.stageDetail = !this.target.closed ? 'Loading open-target atlas…' : 'Loading shape atlas…';
@@ -1215,18 +1218,23 @@ class InverseStore {
     this.selectedCandidateId = null;
     this.selectedCognateIndex = null;
 
-    if (!this.target.closed) {
-      await Promise.all([this.ensureAtlasLoaded(), this.ensureOpenAtlasLoaded()]);
-    } else {
-      await this.ensureAtlasLoaded();
-    }
-
-    const budgetMs =
-      this.customBudgetSec !== null && this.customBudgetSec > 0
-        ? this.customBudgetSec * 1000
-        : EFFORT_BUDGET_MS[this.effort];
-
     try {
+      if (!this.target.closed) {
+        await Promise.all([this.ensureAtlasLoaded(), this.ensureOpenAtlasLoaded()]);
+      } else {
+        await this.ensureAtlasLoaded();
+      }
+      if (this.cancelRequested) {
+        this.stage = 'idle';
+        this.stageDetail = null;
+        return;
+      }
+
+      const budgetMs =
+        this.customBudgetSec !== null && this.customBudgetSec > 0
+          ? this.customBudgetSec * 1000
+          : EFFORT_BUDGET_MS[this.effort];
+
       const snapshotTarget: TargetPath = JSON.parse(JSON.stringify(this.target));
       const snapshotConstraints: SynthesisConstraints = JSON.parse(JSON.stringify(this.constraints));
       const types = [...this.selectedMechanismTypes];
@@ -1279,6 +1287,7 @@ class InverseStore {
     } catch (err) {
       this.lastError = err instanceof Error ? err.message : 'Synthesis failed';
       this.stage = 'idle';
+      this.stageDetail = null;
     } finally {
       this.running = false;
     }
@@ -1286,6 +1295,7 @@ class InverseStore {
 
   cancelSynthesis(): void {
     if (!this.running) return;
+    this.cancelRequested = true;
     this.getPool().cancel();
   }
 

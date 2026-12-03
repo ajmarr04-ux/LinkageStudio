@@ -49,6 +49,7 @@ const SYNTH_WORKER_ENTRY = resolve(__dirname, '../../packages/synth/src/worker.t
 function synthWorkerUrlPlugin(): Plugin {
   const virtualId = 'virtual:synth-worker-url';
   const resolvedId = '\0' + virtualId;
+  const buildStamp = Date.now().toString(36);
   let isBuild = false;
   return {
     name: 'linkage-studio-synth-worker-url',
@@ -62,7 +63,7 @@ function synthWorkerUrlPlugin(): Plugin {
     load(id) {
       if (id !== resolvedId) return null;
       if (isBuild) {
-        return `export const synthWorkerUrl = new URL('./assets/synth-worker.js', document.baseURI).href;`;
+        return `export const synthWorkerUrl = new URL('./assets/synth-worker.js?v=${buildStamp}', document.baseURI).href;`;
       }
       return `export const synthWorkerUrl = ${JSON.stringify(`/@fs${SYNTH_WORKER_ENTRY}`)};`;
     },

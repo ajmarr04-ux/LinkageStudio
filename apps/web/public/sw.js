@@ -67,12 +67,16 @@ self.addEventListener('message', (event) => {
 async function cacheFirst(request, cacheName) {
   const cached = await caches.match(request);
   if (cached) return cached;
-  const res = await fetch(request);
-  if (res.ok) {
-    const cache = await caches.open(cacheName);
-    cache.put(request, res.clone());
+  try {
+    const res = await fetch(request);
+    if (res.ok) {
+      const cache = await caches.open(cacheName);
+      cache.put(request, res.clone());
+    }
+    return res;
+  } catch {
+    return new Response('', { status: 504 });
   }
-  return res;
 }
 
 async function networkFirstNavigation(request) {
@@ -120,6 +124,28 @@ self.addEventListener('fetch', (event) => {
 
   // Same-origin requests
   if (url.origin === self.location.origin) {
+    // Synthesis worker script: network-first so updated worker code is never shadowed by old cache
+    if (url.pathname.endsWith('/synth-worker.js')) {
+      event.respondWith(
+        (async () => {
+          try {
+            const res = await fetch(request);
+            if (res.ok) {
+              const keys = await caches.keys();
+              const shellKey = keys.find((k) => k.startsWith(SHELL_PREFIX)) || `${SHELL_PREFIX}runtime`;
+              const cache = await caches.open(shellKey);
+              cache.put(request, res.clone());
+            }
+            return res;
+          } catch {
+            const cached = await caches.match(request, { ignoreSearch: true });
+            return cached || new Response('', { status: 504 });
+          }
+        })(),
+      );
+      return;
+    }
+
     // Atlas binaries & manifests: lazy cache-first (works for 4-bar and 6-bar atlases)
     if (url.pathname.includes('/atlas/')) {
       event.respondWith(cacheFirst(request, ATLAS_CACHE));

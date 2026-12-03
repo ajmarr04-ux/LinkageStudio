@@ -96,28 +96,47 @@ export class SynthesisWorkerPool {
   /**
    * Lazy-load a mechanism atlas binary into worker memory.
    */
-  async loadAtlas(mechanismType: MechanismType, url: string): Promise<PoolAtlasStatus> {
-    this.atlasUrls.set(mechanismType, url);
+  async loadAtlas(mechanismType: MechanismType, url: string, timeoutMs = 6000): Promise<PoolAtlasStatus> {
     const workers = this.ensureWorkers(this.defaultWorkerCount());
+    this.atlasUrls.set(mechanismType, url);
     return new Promise((resolve) => {
       let resolved = false;
+      const cleanups: Array<() => void> = [];
+      const finish = (status: PoolAtlasStatus) => {
+        if (resolved) return;
+        resolved = true;
+        clearTimeout(timer);
+        for (const fn of cleanups) fn();
+        this.atlasStatuses.set(mechanismType, status);
+        resolve(status);
+      };
+      const timer = setTimeout(() => {
+        finish({ loaded: false, count: 0, error: 'Atlas load timed out' });
+      }, timeoutMs);
+
       for (const w of workers) {
         const onMsg = (ev: MessageEvent<WorkerOutMessage>) => {
           if (ev.data.type === 'atlas-status' && ev.data.mechanismType === mechanismType) {
             w.removeEventListener('message', onMsg);
+            w.removeEventListener('error', onErr);
             const status: PoolAtlasStatus = {
               loaded: ev.data.loaded,
               count: ev.data.count,
               error: ev.data.error,
             };
             this.atlasStatuses.set(mechanismType, status);
-            if (!resolved) {
-              resolved = true;
-              resolve(status);
-            }
+            finish(status);
           }
         };
+        const onErr = () => {
+          finish({ loaded: false, count: 0, error: 'Worker error loading atlas' });
+        };
+        cleanups.push(() => {
+          w.removeEventListener('message', onMsg);
+          w.removeEventListener('error', onErr);
+        });
         w.addEventListener('message', onMsg);
+        w.addEventListener('error', onErr);
         const msg: WorkerInMessage = { type: 'load-atlas', mechanismType, url };
         w.postMessage(msg);
       }
@@ -127,28 +146,51 @@ export class SynthesisWorkerPool {
   /**
    * Lazy-load an open-target curvature-budget atlas binary (.open.bin) into worker memory.
    */
-  async loadOpenAtlas(mechanismType: MechanismType, url: string): Promise<PoolAtlasStatus> {
-    this.openAtlasUrls.set(mechanismType, url);
+  async loadOpenAtlas(
+    mechanismType: MechanismType,
+    url: string,
+    timeoutMs = 6000,
+  ): Promise<PoolAtlasStatus> {
     const workers = this.ensureWorkers(this.defaultWorkerCount());
+    this.openAtlasUrls.set(mechanismType, url);
     return new Promise((resolve) => {
       let resolved = false;
+      const cleanups: Array<() => void> = [];
+      const finish = (status: PoolAtlasStatus) => {
+        if (resolved) return;
+        resolved = true;
+        clearTimeout(timer);
+        for (const fn of cleanups) fn();
+        this.openAtlasStatuses.set(mechanismType, status);
+        resolve(status);
+      };
+      const timer = setTimeout(() => {
+        finish({ loaded: false, count: 0, error: 'Open atlas load timed out' });
+      }, timeoutMs);
+
       for (const w of workers) {
         const onMsg = (ev: MessageEvent<WorkerOutMessage>) => {
           if (ev.data.type === 'open-atlas-status' && ev.data.mechanismType === mechanismType) {
             w.removeEventListener('message', onMsg);
+            w.removeEventListener('error', onErr);
             const status: PoolAtlasStatus = {
               loaded: ev.data.loaded,
               count: ev.data.count,
               error: ev.data.error,
             };
             this.openAtlasStatuses.set(mechanismType, status);
-            if (!resolved) {
-              resolved = true;
-              resolve(status);
-            }
+            finish(status);
           }
         };
+        const onErr = () => {
+          finish({ loaded: false, count: 0, error: 'Worker error loading open atlas' });
+        };
+        cleanups.push(() => {
+          w.removeEventListener('message', onMsg);
+          w.removeEventListener('error', onErr);
+        });
         w.addEventListener('message', onMsg);
+        w.addEventListener('error', onErr);
         const msg: WorkerInMessage = { type: 'load-open-atlas', mechanismType, url };
         w.postMessage(msg);
       }
