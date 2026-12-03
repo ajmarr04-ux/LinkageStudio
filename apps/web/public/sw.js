@@ -2,7 +2,8 @@
 
 const ATLAS_CACHE = 'linkage-studio-atlas-v1';
 const FONT_CACHE = 'linkage-studio-fonts-v1';
-const SHELL_PREFIX = 'linkage-studio-shell-';
+const IS_STRESS_SCOPE = self.registration.scope.includes('/stressTest/');
+const SHELL_PREFIX = IS_STRESS_SCOPE ? 'linkage-studio-stresstest-shell-' : 'linkage-studio-shell-';
 
 async function loadManifest() {
   try {
@@ -115,6 +116,15 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
+
+  // Keep root SW out of the /stressTest/ sub-app scope
+  if (
+    !IS_STRESS_SCOPE &&
+    url.origin === self.location.origin &&
+    (url.pathname.includes('/stressTest/') || url.pathname.endsWith('/stressTest'))
+  ) {
+    return;
+  }
 
   // Navigation requests (app shell or docs page)
   if (request.mode === 'navigate') {
