@@ -12,6 +12,18 @@ import {
 import type { CanvasTargetTool } from '../state/inverse.svelte.js';
 import { worldToScreen, type Camera } from './camera.js';
 
+export type BoxHandle = 'nw' | 'ne' | 'se' | 'sw';
+
+export interface BoxHandleHit {
+  target: 'boundingBox' | GroundPivotId;
+  handle: BoxHandle;
+}
+
+export interface CoincidentSnapCue {
+  point: Vec2;
+  label: string;
+}
+
 export interface InverseOverlayData {
   mode: 'forward' | 'inverse';
   target: TargetPath | null;
@@ -24,6 +36,9 @@ export interface InverseOverlayData {
   showDeviationOverlay: boolean;
   hoveredControlIdx: number | null;
   draggingControlIdx: number | null;
+  hoveredBoxHandle?: BoxHandleHit | null;
+  draggingBoxHandle?: BoxHandleHit | null;
+  snapCue?: CoincidentSnapCue | null;
   targetTool: CanvasTargetTool;
   theme: 'light' | 'dark';
   burmesterCrankCurve?: BurmesterCurveResult | null;
@@ -32,13 +47,41 @@ export interface InverseOverlayData {
   burmesterRockerSample?: BurmesterCurveSample | null;
 }
 
-export type BoxHandle = 'nw' | 'ne' | 'se' | 'sw';
-
 const PIVOT_COLORS: Record<GroundPivotId, { fill: string; stroke: string; text: string }> = {
   O2: { fill: 'rgba(14, 165, 233, 0.12)', stroke: '#0284c7', text: '#0369a1' },
   O4: { fill: 'rgba(249, 115, 22, 0.12)', stroke: '#ea580c', text: '#c2410c' },
   O6: { fill: 'rgba(168, 85, 247, 0.12)', stroke: '#9333ea', text: '#7e22ce' },
 };
+
+function drawBoxCornerHandles(
+  ctx: CanvasRenderingContext2D,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number,
+  strokeColor: string,
+  target: 'boundingBox' | GroundPivotId,
+  hovered: BoxHandleHit | null | undefined,
+  dragging: BoxHandleHit | null | undefined,
+): void {
+  const corners: Array<{ handle: BoxHandle; cx: number; cy: number }> = [
+    { handle: 'nw', cx: rx, cy: ry },
+    { handle: 'ne', cx: rx + rw, cy: ry },
+    { handle: 'se', cx: rx + rw, cy: ry + rh },
+    { handle: 'sw', cx: rx, cy: ry + rh },
+  ];
+  for (const { handle, cx, cy } of corners) {
+    const isActive =
+      (dragging?.target === target && dragging.handle === handle) ||
+      (hovered?.target === target && hovered.handle === handle);
+    const half = isActive ? 6 : 5;
+    ctx.fillStyle = isActive ? strokeColor : '#ffffff';
+    ctx.strokeStyle = isActive ? '#ffffff' : strokeColor;
+    ctx.lineWidth = isActive ? 2 : 1.8;
+    ctx.fillRect(cx - half, cy - half, half * 2, half * 2);
+    ctx.strokeRect(cx - half, cy - half, half * 2, half * 2);
+  }
+}
 
 /**
  * Draw target path, spline control points, freehand stroke draft, constraint bounding box,
@@ -62,12 +105,13 @@ export function renderInverseOverlay(
     const ry = Math.min(y1, y2);
     const rw = Math.abs(x2 - x1);
     const rh = Math.abs(y2 - y1);
+    const strokeColor = data.theme === 'dark' ? '#818cf8' : '#4f46e5';
 
     ctx.save();
     ctx.fillStyle = data.theme === 'dark' ? 'rgba(99, 102, 241, 0.08)' : 'rgba(79, 70, 229, 0.06)';
     ctx.fillRect(rx, ry, rw, rh);
-    ctx.strokeStyle = data.theme === 'dark' ? '#818cf8' : '#4f46e5';
-    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = 1.6;
     ctx.setLineDash([6, 4]);
     ctx.strokeRect(rx, ry, rw, rh);
     ctx.setLineDash([]);
@@ -76,23 +120,21 @@ export function renderInverseOverlay(
     ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif';
     ctx.fillText(
       `Constraint Box (${bb.width.toFixed(0)} × ${bb.height.toFixed(0)} mm)`,
-      rx + 6,
+      rx + 8,
       ry + 14,
     );
 
-    const corners: Array<[number, number]> = [
-      [rx, ry],
-      [rx + rw, ry],
-      [rx + rw, ry + rh],
-      [rx, ry + rh],
-    ];
-    for (const [cx, cy] of corners) {
-      ctx.fillStyle = '#ffffff';
-      ctx.strokeStyle = '#4f46e5';
-      ctx.lineWidth = 1.8;
-      ctx.fillRect(cx - 4, cy - 4, 8, 8);
-      ctx.strokeRect(cx - 4, cy - 4, 8, 8);
-    }
+    drawBoxCornerHandles(
+      ctx,
+      rx,
+      ry,
+      rw,
+      rh,
+      strokeColor,
+      'boundingBox',
+      data.hoveredBoxHandle,
+      data.draggingBoxHandle,
+    );
     ctx.restore();
   }
 
@@ -119,7 +161,18 @@ export function renderInverseOverlay(
         ctx.setLineDash([]);
         ctx.fillStyle = data.theme === 'dark' ? '#e2e8f0' : pal.text;
         ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif';
-        ctx.fillText(`${pid} region`, rx + 4, ry + 12);
+        ctx.fillText(`${pid} region`, rx + 6, ry + 13);
+        drawBoxCornerHandles(
+          ctx,
+          rx,
+          ry,
+          rw,
+          rh,
+          pal.stroke,
+          pid,
+          data.hoveredBoxHandle,
+          data.draggingBoxHandle,
+        );
       } else {
         const [sx, sy] = worldToScreen(camera, pc.point[0], pc.point[1], width, height);
         ctx.strokeStyle = pal.stroke;
@@ -396,6 +449,43 @@ export function renderInverseOverlay(
     ctx.stroke();
     ctx.restore();
   }
+
+  // 6. CAD-style coincident snap cue (Close loop / Merge / Connect)
+  if (isInverse && data.snapCue) {
+    const [sx, sy] = worldToScreen(camera, data.snapCue.point[0], data.snapCue.point[1], width, height);
+    ctx.save();
+    // Outer concentric ring
+    ctx.beginPath();
+    ctx.arc(sx, sy, 12, 0, Math.PI * 2);
+    ctx.fillStyle = data.theme === 'dark' ? 'rgba(16, 185, 129, 0.2)' : 'rgba(5, 150, 105, 0.16)';
+    ctx.fill();
+    ctx.strokeStyle = data.theme === 'dark' ? '#34d399' : '#059669';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Inner dot
+    ctx.beginPath();
+    ctx.arc(sx, sy, 3.5, 0, Math.PI * 2);
+    ctx.fillStyle = data.theme === 'dark' ? '#6ee7b7' : '#047857';
+    ctx.fill();
+
+    // Label pill
+    const text = `⊙ ${data.snapCue.label}`;
+    ctx.font = '600 10.5px ui-sans-serif, system-ui, sans-serif';
+    const tw = ctx.measureText(text).width;
+    const px = sx + 15;
+    const py = sy - 11;
+    ctx.fillStyle = data.theme === 'dark' ? '#0f172a' : '#ffffff';
+    ctx.strokeStyle = data.theme === 'dark' ? '#34d399' : '#059669';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(px - 4, py - 10, tw + 8, 17, 4);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = data.theme === 'dark' ? '#6ee7b7' : '#047857';
+    ctx.fillText(text, px, py + 2);
+    ctx.restore();
+  }
 }
 
 export function hitTestSplineControlPoint(
@@ -406,16 +496,24 @@ export function hitTestSplineControlPoint(
   width: number,
   height: number,
   radiusPx = 11,
+  excludeIndex = -1,
 ): number | null {
   if (!controlPoints) return null;
   const rSq = radiusPx * radiusPx;
+  let bestIdx: number | null = null;
+  let bestDistSq = rSq;
   for (let i = 0; i < controlPoints.length; i++) {
+    if (i === excludeIndex) continue;
     const [px, py] = worldToScreen(camera, controlPoints[i]![0], controlPoints[i]![1], width, height);
     const dx = sx - px;
     const dy = sy - py;
-    if (dx * dx + dy * dy <= rSq) return i;
+    const dSq = dx * dx + dy * dy;
+    if (dSq <= bestDistSq) {
+      bestDistSq = dSq;
+      bestIdx = i;
+    }
   }
-  return null;
+  return bestIdx;
 }
 
 export function hitTestPrecisionPoint(
@@ -445,7 +543,7 @@ export function hitTestBoxHandle(
   camera: Camera,
   width: number,
   height: number,
-  radiusPx = 11,
+  radiusPx = 14,
 ): BoxHandle | null {
   if (!box) return null;
   const [x1, y1] = worldToScreen(camera, box.minX, box.maxY, width, height);
@@ -462,5 +560,28 @@ export function hitTestBoxHandle(
     const dy = sy - c.y;
     if (dx * dx + dy * dy <= rSq) return c.handle;
   }
+  return null;
+}
+
+export function hitTestAnyBoxHandle(
+  sx: number,
+  sy: number,
+  boundingBox: Bounds2D | null,
+  pivotConstraints: Partial<Record<GroundPivotId, PivotConstraint>>,
+  camera: Camera,
+  width: number,
+  height: number,
+  radiusPx = 14,
+): BoxHandleHit | null {
+  // Check pivot region boxes first (typically smaller and nested inside constraint box)
+  for (const pid of ['O2', 'O4', 'O6'] as const) {
+    const pc = pivotConstraints[pid];
+    if (pc?.kind === 'region') {
+      const h = hitTestBoxHandle(sx, sy, pc.box, camera, width, height, radiusPx);
+      if (h) return { target: pid, handle: h };
+    }
+  }
+  const bbH = hitTestBoxHandle(sx, sy, boundingBox, camera, width, height, radiusPx);
+  if (bbH) return { target: 'boundingBox', handle: bbH };
   return null;
 }

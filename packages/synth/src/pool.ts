@@ -503,17 +503,34 @@ export class SynthesisWorkerPool {
     loads?: SynthesisOptions['loads'],
     rpm?: number,
     physical?: SynthesisOptions['physical'],
-  ): Promise<{ candidate: SynthesisCandidate; evaluations: number; elapsedMs: number }> {
+    refineOptions?: {
+      effort?: SynthesisOptions['effort'];
+      timeBudgetMs?: number;
+      seed?: number;
+      onProgress?: (progress: SynthesisProgress) => void;
+    },
+  ): Promise<{
+    candidate: SynthesisCandidate;
+    candidates: SynthesisCandidate[];
+    startingRmsMm: number | null;
+    evaluations: number;
+    elapsedMs: number;
+  }> {
     const runId = ++this.runCounter;
+    this.activeRunId = runId;
     const w = this.ensureWorkers(1)[0]!;
     return new Promise((resolve, reject) => {
       const onMsg = (ev: MessageEvent<WorkerOutMessage>) => {
         const data = ev.data;
         if ('runId' in data && data.runId !== undefined && data.runId !== runId) return;
-        if (data.type === 'refine-done') {
+        if (data.type === 'refine-progress') {
+          refineOptions?.onProgress?.(data.progress);
+        } else if (data.type === 'refine-done') {
           w.removeEventListener('message', onMsg);
           resolve({
             candidate: data.candidate,
+            candidates: data.candidates,
+            startingRmsMm: data.startingRmsMm,
             evaluations: data.evaluations,
             elapsedMs: data.elapsedMs,
           });
@@ -532,6 +549,9 @@ export class SynthesisWorkerPool {
         loads,
         rpm,
         physical,
+        effort: refineOptions?.effort,
+        timeBudgetMs: refineOptions?.timeBudgetMs,
+        seed: refineOptions?.seed,
       };
       w.postMessage(msg);
     });
@@ -541,7 +561,13 @@ export class SynthesisWorkerPool {
     params: FourBarParams,
     target: TargetPath,
     constraints: SynthesisConstraints,
-  ): Promise<{ candidate: SynthesisCandidate; evaluations: number; elapsedMs: number }> {
+  ): Promise<{
+    candidate: SynthesisCandidate;
+    candidates: SynthesisCandidate[];
+    startingRmsMm: number | null;
+    evaluations: number;
+    elapsedMs: number;
+  }> {
     return this.refineCurrentMechanism({ type: 'fourbar', params }, target, constraints);
   }
 }

@@ -138,6 +138,24 @@ function makeSplineTarget(
   };
 }
 
+const MAX_INVERSE_HISTORY = 150;
+
+interface InverseHistorySnapshot {
+  target: TargetPath | null;
+  boundingBox: Bounds2D | null;
+  pivotConstraints: Partial<Record<GroundPivotId, PivotConstraint>>;
+}
+
+function cloneHistorySnapshot(
+  target: TargetPath | null,
+  boundingBox: Bounds2D | null,
+  pivotConstraints: Partial<Record<GroundPivotId, PivotConstraint>>,
+): InverseHistorySnapshot {
+  return JSON.parse(
+    JSON.stringify({ target, boundingBox, pivotConstraints }),
+  ) as InverseHistorySnapshot;
+}
+
 class InverseStore {
   activeTab = $state<InverseTab>('target');
   targetTool = $state<CanvasTargetTool>('spline');
@@ -148,6 +166,14 @@ class InverseStore {
   freehandDraft = $state<Vec2[]>([]);
   imageUnderlay = $state<ImageUnderlayState | null>(null);
   constraints = $state<SynthesisConstraints>(defaultSynthesisConstraints());
+
+  // Undo / Redo history for target drawing & spatial constraints
+  private undoStack = $state<InverseHistorySnapshot[]>([]);
+  private redoStack = $state<InverseHistorySnapshot[]>([]);
+  private txStartSnapshot: InverseHistorySnapshot | null = null;
+
+  readonly canUndo = $derived(this.undoStack.length > 0);
+  readonly canRedo = $derived(this.redoStack.length > 0);
 
   selectedMechanismTypes = $state<MechanismType[]>(['fourbar']);
   effort = $state<EffortPreset>('quick');
@@ -166,6 +192,7 @@ class InverseStore {
   selectedCognateIndex = $state<number | null>(null);
   showDeviationOverlay = $state<boolean>(true);
   lastError = $state<string | null>(null);
+  lastRefineSummary = $state<string | null>(null);
 
   // Interactive 4-point Burmester curve picking state
   burmesterCrankSample = $state<BurmesterCurveSample | null>(null);
@@ -458,9 +485,72 @@ class InverseStore {
     this.imageUnderlay = null;
   }
 
+  // ---- Undo / Redo for Inverse target & spatial constraints ----
+
+  private currentSnapshot(): InverseHistorySnapshot {
+    return cloneHistorySnapshot(
+      this.target,
+      this.constraints.boundingBox,
+      this.constraints.pivotConstraints,
+    );
+  }
+
+  private applySnapshot(snap: InverseHistorySnapshot): void {
+    this.target = snap.target;
+    this.constraints = {
+      ...this.constraints,
+      boundingBox: snap.boundingBox,
+      pivotConstraints: snap.pivotConstraints,
+    };
+    this.burmesterCrankSample = null;
+    this.burmesterRockerSample = null;
+  }
+
+  private pushUndoSnapshot(snap: InverseHistorySnapshot): void {
+    this.undoStack = [...this.undoStack.slice(-(MAX_INVERSE_HISTORY - 1)), snap];
+    this.redoStack = [];
+  }
+
+  private recordUndo(): void {
+    if (this.txStartSnapshot) return;
+    this.pushUndoSnapshot(this.currentSnapshot());
+  }
+
+  beginTransaction(): void {
+    if (!this.txStartSnapshot) {
+      this.txStartSnapshot = this.currentSnapshot();
+    }
+  }
+
+  commitTransaction(): void {
+    if (!this.txStartSnapshot) return;
+    const start = this.txStartSnapshot;
+    this.txStartSnapshot = null;
+    if (JSON.stringify(start) !== JSON.stringify(this.currentSnapshot())) {
+      this.pushUndoSnapshot(start);
+    }
+  }
+
+  undo(): void {
+    if (this.undoStack.length === 0) return;
+    const prev = this.undoStack[this.undoStack.length - 1]!;
+    this.undoStack = this.undoStack.slice(0, -1);
+    this.redoStack = [...this.redoStack.slice(-(MAX_INVERSE_HISTORY - 1)), this.currentSnapshot()];
+    this.applySnapshot(prev);
+  }
+
+  redo(): void {
+    if (this.redoStack.length === 0) return;
+    const next = this.redoStack[this.redoStack.length - 1]!;
+    this.redoStack = this.redoStack.slice(0, -1);
+    this.undoStack = [...this.undoStack.slice(-(MAX_INVERSE_HISTORY - 1)), this.currentSnapshot()];
+    this.applySnapshot(next);
+  }
+
   // ---- Target editing ----
 
-  setTarget(target: TargetPath | null): void {
+  setTarget(target: TargetPath | null, recordHistory = true): void {
+    if (recordHistory) this.recordUndo();
     this.target = target;
     this.candidates = [];
     this.selectedCandidateId = null;
@@ -511,8 +601,10 @@ class InverseStore {
   }
 
   addSplineControlPoint(pt: Vec2): void {
+    this.recordUndo();
     const existing = this.target?.controlPoints ? [...this.target.controlPoints] : [];
-    const closed = this.target?.closed ?? true;
+    // New paths started from scratch default to open so the user can draw point-to-point and snap-close like CAD
+    const closed = existing.length === 0 ? false : (this.target?.closed ?? false);
     const placement = this.target?.placement ?? defaultTargetPlacement();
     existing.push([pt[0], pt[1]]);
     this.target = makeSplineTarget(
@@ -521,7 +613,58 @@ class InverseStore {
       placement,
       this.target?.timing,
       this.target?.precision,
+      this.target?.precisionMode,
     );
+  }
+
+  closeSplineLoop(): void {
+    if (!this.target?.controlPoints || this.target.controlPoints.length < 3 || this.target.closed) {
+      return;
+    }
+    this.recordUndo();
+    this.target = makeSplineTarget(
+      this.target.controlPoints,
+      true,
+      this.target.placement,
+      this.target.timing,
+      this.target.precision,
+      this.target.precisionMode,
+    );
+  }
+
+  /**
+   * CAD-like coincident mate: merge a dragged control point onto a target control point.
+   * If merging the two endpoints of an open path (with >= 3 points), closes the loop cleanly.
+   */
+  mergeSplineControlPoints(dragIdx: number, targetIdx: number): 'closed' | 'merged' | null {
+    if (!this.target?.controlPoints) return null;
+    const ctrl = this.target.controlPoints;
+    if (
+      dragIdx === targetIdx ||
+      dragIdx < 0 ||
+      dragIdx >= ctrl.length ||
+      targetIdx < 0 ||
+      targetIdx >= ctrl.length ||
+      ctrl.length < 3
+    ) {
+      return null;
+    }
+    this.recordUndo();
+    const isEndpointJoin =
+      !this.target.closed &&
+      ((dragIdx === 0 && targetIdx === ctrl.length - 1) ||
+        (dragIdx === ctrl.length - 1 && targetIdx === 0));
+    const next = ctrl.filter((_, i) => i !== dragIdx);
+    const nextClosed = isEndpointJoin ? true : this.target.closed;
+    this.target = makeSplineTarget(
+      next,
+      nextClosed,
+      this.target.placement,
+      this.target.timing,
+      this.target.precision,
+      this.target.precisionMode,
+    );
+    return isEndpointJoin ? 'closed' : 'merged';
   }
 
   moveSplineControlPoint(index: number, pt: Vec2): void {
@@ -535,11 +678,13 @@ class InverseStore {
       this.target.placement,
       this.target.timing,
       this.target.precision,
+      this.target.precisionMode,
     );
   }
 
   removeSplineControlPoint(index: number): void {
     if (!this.target?.controlPoints || this.target.controlPoints.length <= 2) return;
+    this.recordUndo();
     const next = this.target.controlPoints.filter((_, i) => i !== index);
     this.target = makeSplineTarget(
       next,
@@ -547,17 +692,61 @@ class InverseStore {
       this.target.placement,
       this.target.timing,
       this.target.precision,
+      this.target.precisionMode,
     );
   }
 
-  commitFreehandStroke(rawPoints: Vec2[]): void {
+  commitFreehandStroke(
+    rawPoints: Vec2[],
+    opts?: { forceClosed?: boolean; connectTo?: 'start' | 'end' },
+  ): void {
     this.freehandDraft = [];
     if (rawPoints.length < 3) return;
     const { controlPoints, closed } = freehandToSplineControlPoints(rawPoints);
     if (controlPoints.length < 2) return;
+    this.recordUndo();
     const placement = this.target?.placement ?? defaultTargetPlacement();
+
+    // If starting near an existing open path's start or end point, stitch the stroke onto it
+    if (
+      opts?.connectTo &&
+      this.target &&
+      !this.target.closed &&
+      this.target.controlPoints &&
+      this.target.controlPoints.length >= 2
+    ) {
+      const existing = this.target.controlPoints;
+      const tail = controlPoints.slice(1); // skip duplicate coincident join point
+      const combined =
+        opts.connectTo === 'end'
+          ? [...existing, ...tail]
+          : [...tail.slice().reverse(), ...existing];
+      const nextClosed = Boolean(opts.forceClosed);
+      this.target = {
+        ...makeSplineTarget(
+          combined,
+          nextClosed,
+          placement,
+          this.target.timing,
+          this.target.precision,
+          this.target.precisionMode,
+        ),
+        source: 'freehand',
+      };
+      this.targetTool = 'spline';
+      return;
+    }
+
+    const finalClosed = opts?.forceClosed !== undefined ? opts.forceClosed : closed;
     this.target = {
-      ...makeSplineTarget(controlPoints, closed, placement, [], this.target?.precision),
+      ...makeSplineTarget(
+        controlPoints,
+        finalClosed,
+        placement,
+        [],
+        this.target?.precision,
+        this.target?.precisionMode,
+      ),
       source: 'freehand',
     };
     this.targetTool = 'spline';
@@ -565,6 +754,7 @@ class InverseStore {
 
   setTargetClosed(closed: boolean): void {
     if (!this.target) return;
+    this.recordUndo();
     if (this.target.controlPoints && this.target.controlPoints.length >= 2) {
       this.target = makeSplineTarget(
         this.target.controlPoints,
@@ -572,6 +762,7 @@ class InverseStore {
         this.target.placement,
         this.target.timing,
         this.target.precision,
+        this.target.precisionMode,
       );
     } else {
       this.target = { ...this.target, closed };
@@ -603,6 +794,7 @@ class InverseStore {
         this.target.placement,
         this.target.timing,
         nextPrec,
+        this.target.precisionMode,
       );
     } else {
       this.target = {
@@ -615,6 +807,7 @@ class InverseStore {
 
   transformTarget(dx: number, dy: number, rotRad: number, scale: number): void {
     if (!this.target) return;
+    this.recordUndo();
     const res = this.resampledTarget;
     const pivot: Vec2 | undefined = res ? [res.cx, res.cy] : undefined;
     const nextPrec = (this.target.precision ?? []).map((p) => {
@@ -629,6 +822,7 @@ class InverseStore {
         this.target.placement,
         this.target.timing,
         nextPrec,
+        this.target.precisionMode,
       );
     } else {
       this.target = {
@@ -643,6 +837,7 @@ class InverseStore {
 
   addTimingPinAtPoint(worldPt: Vec2, thetaDeg?: number): void {
     if (!this.target || this.target.points.length < 2) return;
+    this.recordUndo();
     let bestIdx = 0;
     let bestDistSq = Infinity;
     for (let i = 0; i < this.target.points.length; i++) {
@@ -670,6 +865,7 @@ class InverseStore {
 
   updateTimingPin(pinIdx: number, thetaDeg: number): void {
     if (!this.target?.timing || pinIdx < 0 || pinIdx >= this.target.timing.length) return;
+    this.recordUndo();
     const next = this.target.timing.map((t, i) =>
       i === pinIdx ? { ...t, theta: thetaDeg } : t,
     );
@@ -678,6 +874,7 @@ class InverseStore {
 
   removeTimingPin(pinIdx: number): void {
     if (!this.target?.timing) return;
+    this.recordUndo();
     this.target = {
       ...this.target,
       timing: this.target.timing.filter((_, i) => i !== pinIdx),
@@ -686,6 +883,7 @@ class InverseStore {
 
   applyUniformSpeedTiming(pinCount = 12): void {
     if (!this.target || this.target.points.length < 2) return;
+    this.recordUndo();
     const pts = this.target.points;
     const m = Math.min(pinCount, pts.length);
     const timing: Array<{ index: number; theta: number }> = [];
@@ -701,6 +899,7 @@ class InverseStore {
 
   clearTimingPins(): void {
     if (!this.target) return;
+    this.recordUndo();
     this.target = { ...this.target, timing: [] };
   }
 
@@ -738,6 +937,7 @@ class InverseStore {
   }
 
   addPrecisionPoint(pt: Vec2, thetaDeg?: number, phiDeg?: number): void {
+    this.recordUndo();
     const base: TargetPath = this.target ?? {
       closed: true,
       source: 'spline',
@@ -785,6 +985,7 @@ class InverseStore {
 
   updatePrecisionPointTheta(idx: number, thetaDeg: number | undefined): void {
     if (!this.target?.precision || idx < 0 || idx >= this.target.precision.length) return;
+    this.recordUndo();
     const next = this.target.precision.map((p, i) => {
       if (i !== idx) return p;
       const updated: { point: Vec2; theta?: number; phi?: number } = { point: p.point };
@@ -799,6 +1000,7 @@ class InverseStore {
 
   updatePrecisionPointPhi(idx: number, phiDeg: number | undefined): void {
     if (!this.target?.precision || idx < 0 || idx >= this.target.precision.length) return;
+    this.recordUndo();
     const next = this.target.precision.map((p, i) => {
       if (i !== idx) return p;
       const updated: { point: Vec2; theta?: number; phi?: number } = { point: p.point };
@@ -813,6 +1015,7 @@ class InverseStore {
 
   removePrecisionPoint(idx: number): void {
     if (!this.target?.precision) return;
+    this.recordUndo();
     this.target = {
       ...this.target,
       precision: this.target.precision.filter((_, i) => i !== idx),
@@ -938,6 +1141,7 @@ class InverseStore {
   // ---- Constraints & Pivot Regions ----
 
   setBoundingBox(box: Bounds2D | null): void {
+    this.recordUndo();
     this.constraints = { ...this.constraints, boundingBox: box };
   }
 
@@ -958,6 +1162,7 @@ class InverseStore {
   }
 
   setPivotConstraint(pivotId: GroundPivotId, pc: PivotConstraint | null): void {
+    this.recordUndo();
     const next = { ...this.constraints.pivotConstraints };
     if (pc === null) {
       delete next[pivotId];
@@ -1086,10 +1291,24 @@ class InverseStore {
 
   async refineCurrentMechanism(mech: MechanismConfig): Promise<SynthesisCandidate | null> {
     if (!this.canRunSynthesis || !this.target) return null;
+    if (mech.type === 'custom') {
+      this.lastError = 'Custom Graph mechanisms are not yet supported by Refine Current.';
+      return null;
+    }
     this.lastError = null;
+    this.lastRefineSummary = null;
     this.running = true;
-    this.stage = 'polish';
-    this.progress = 0.5;
+    this.stage = 'search';
+    this.stageDetail = 'Refining around current design…';
+    this.progress = 0.02;
+    this.elapsedMs = 0;
+    this.evaluations = 0;
+    this.errorHistory = [];
+
+    const budgetMs =
+      this.customBudgetSec !== null && this.customBudgetSec > 0
+        ? this.customBudgetSec * 1000
+        : undefined;
 
     try {
       const snapshotTarget: TargetPath = JSON.parse(JSON.stringify(this.target));
@@ -1103,22 +1322,61 @@ class InverseStore {
         this.sessionLoadsProvider ? this.sessionLoadsProvider() : undefined,
         this.sessionRpmProvider ? this.sessionRpmProvider() : undefined,
         this.sessionPhysicalProvider ? this.sessionPhysicalProvider() : undefined,
+        {
+          effort: this.effort,
+          timeBudgetMs: budgetMs,
+          seed: this.seed,
+          onProgress: (prog) => {
+            this.stage = prog.stage;
+            this.stageDetail = prog.stageDetail ?? null;
+            this.progress = prog.progress;
+            this.elapsedMs = prog.elapsedMs;
+            this.evaluations = prog.evaluations;
+            if (prog.bestRmsMm !== null && Number.isFinite(prog.bestRmsMm)) {
+              this.errorHistory = [
+                ...this.errorHistory,
+                { elapsedMs: prog.elapsedMs, rmsMm: prog.bestRmsMm },
+              ];
+            }
+            if (prog.candidates.length > 0) {
+              const live = prog.candidates[0]!;
+              this.candidates = [
+                live,
+                ...this.candidates.filter((c) => c.id !== live.id),
+              ].slice(0, 30);
+              this.selectedCandidateId = live.id;
+            }
+          },
+        },
       );
+
+      const refinedList = res.candidates.length > 0 ? res.candidates : [res.candidate];
+      const refinedIds = new Set(refinedList.map((c) => c.id));
       this.candidates = [
-        res.candidate,
-        ...this.candidates.filter((c) => c.id !== res.candidate.id),
+        ...refinedList,
+        ...this.candidates.filter((c) => !refinedIds.has(c.id)),
       ].slice(0, 30);
       this.selectedCandidateId = res.candidate.id;
       this.selectedCognateIndex = null;
       this.evaluations = res.evaluations;
       this.elapsedMs = res.elapsedMs;
       this.stage = 'done';
+      this.stageDetail = null;
       this.progress = 1;
+      const beforeStr =
+        res.startingRmsMm !== null && Number.isFinite(res.startingRmsMm)
+          ? `${res.startingRmsMm.toFixed(2)} mm`
+          : 'infeasible';
+      const afterStr = Number.isFinite(res.candidate.rmsMm)
+        ? `${res.candidate.rmsMm.toFixed(2)} mm`
+        : 'infeasible';
+      this.lastRefineSummary = `Refined ${mech.type}: ${beforeStr} → ${afterStr} RMS (${res.evaluations.toLocaleString()} evals)`;
       this.activeTab = 'results';
       return res.candidate;
     } catch (err) {
       this.lastError = err instanceof Error ? err.message : 'Refinement failed';
       this.stage = 'idle';
+      this.stageDetail = null;
       return null;
     } finally {
       this.running = false;

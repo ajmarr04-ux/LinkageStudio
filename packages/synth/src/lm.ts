@@ -6,14 +6,17 @@ import {
   radToDeg,
   resampleFloat64CurveArcLength,
   solveFourBarPointFast,
+  solveMechanismPose,
   solveStephenson3PointFast,
   solveWatt2PointFast,
   sweepFourBarFast,
+  sweepMechanism,
   sweepStephenson3Fast,
   sweepWatt2Fast,
   type Branch,
   type FastFourBarSweepOut,
 } from '@linkage-studio/core';
+import { vectorToMechanism } from './constraints.js';
 import {
   copyFitness,
   createEmptyFitness,
@@ -21,7 +24,7 @@ import {
   MechanismEvaluator,
   type FitnessResult,
 } from './fitness.js';
-import type { SearchBounds } from './types.js';
+import { isIterativeMechanismType, type SearchBounds } from './types.js';
 
 /**
  * Solve small n x n linear system A x = b via Gaussian elimination with partial pivoting.
@@ -104,11 +107,63 @@ function sweepVector(
       sc.sweepCount, sc.sweepPx, sc.sweepPy, sweepOut, true,
     );
   }
-  return sweepStephenson3Fast(
-    v[0]!, v[1]!, v[2]!, v[3]!, v[4]!, v[5]!, v[6]!, v[7]!, v[8]!,
-    v[9]!, v[10]!, v[11]!, v[12]!, v[13]!, v[14]!, b1, b2,
-    sc.sweepCount, sc.sweepPx, sc.sweepPy, sweepOut, true,
-  );
+  if (evaluator.mechanismType === 'stephenson3') {
+    return sweepStephenson3Fast(
+      v[0]!, v[1]!, v[2]!, v[3]!, v[4]!, v[5]!, v[6]!, v[7]!, v[8]!,
+      v[9]!, v[10]!, v[11]!, v[12]!, v[13]!, v[14]!, b1, b2,
+      sc.sweepCount, sc.sweepPx, sc.sweepPy, sweepOut, true,
+    );
+  }
+  const mech = vectorToMechanism(evaluator.mechanismType, v, branches, 0);
+  const sw = sweepMechanism(mech, { numSamples: sc.sweepCount });
+  let assembledCount = 0;
+  for (let i = 0; i < sc.sweepCount; i++) {
+    if (sw.assembled[i] === 1) assembledCount++;
+  }
+  if (evaluator.constraints.fullRotation && assembledCount < sc.sweepCount) {
+    sweepOut.assembled = false;
+    sweepOut.assembledCount = assembledCount;
+    return false;
+  }
+  if (assembledCount < Math.max(8, Math.floor(sc.sweepCount * 0.5))) {
+    sweepOut.assembled = false;
+    sweepOut.assembledCount = assembledCount;
+    return false;
+  }
+  let minMu = Math.PI;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let lastPx = 0;
+  let lastPy = 0;
+  for (let i = 0; i < sc.sweepCount; i++) {
+    if (sw.assembled[i] === 1) {
+      lastPx = sw.px[i]!;
+      lastPy = sw.py[i]!;
+      sc.sweepPx[i] = lastPx;
+      sc.sweepPy[i] = lastPy;
+      if (lastPx < minX) minX = lastPx;
+      if (lastPx > maxX) maxX = lastPx;
+      if (lastPy < minY) minY = lastPy;
+      if (lastPy > maxY) maxY = lastPy;
+      for (let mIdx = 0; mIdx < sw.mu.length; mIdx++) {
+        const mu = sw.mu[mIdx]![i]!;
+        if (Number.isFinite(mu) && mu < minMu) minMu = mu;
+      }
+    } else {
+      sc.sweepPx[i] = lastPx;
+      sc.sweepPy[i] = lastPy;
+    }
+  }
+  sweepOut.assembled = true;
+  sweepOut.assembledCount = assembledCount;
+  sweepOut.minMu = Number.isFinite(minMu) ? minMu : Math.PI * 0.5;
+  sweepOut.minX = minX;
+  sweepOut.maxX = maxX;
+  sweepOut.minY = minY;
+  sweepOut.maxY = maxY;
+  return true;
 }
 
 function computeResiduals(
@@ -214,10 +269,20 @@ function computeResiduals(
           v[9]!, v[10]!, v[11]!, v[12]!, v[13]!, v[14]!, b1, b2, th, ptOut,
         );
       }
-      return solveStephenson3PointFast(
-        v[0]!, v[1]!, v[2]!, v[3]!, v[4]!, v[5]!, v[6]!, v[7]!, v[8]!,
-        v[9]!, v[10]!, v[11]!, v[12]!, v[13]!, v[14]!, b1, b2, th, ptOut,
-      );
+      if (evaluator.mechanismType === 'stephenson3') {
+        return solveStephenson3PointFast(
+          v[0]!, v[1]!, v[2]!, v[3]!, v[4]!, v[5]!, v[6]!, v[7]!, v[8]!,
+          v[9]!, v[10]!, v[11]!, v[12]!, v[13]!, v[14]!, b1, b2, th, ptOut,
+        );
+      }
+      const mech = vectorToMechanism(evaluator.mechanismType, v, branches, 0);
+      const pose = solveMechanismPose(mech, th);
+      if (!pose.assembled) return false;
+      const pt = pose.joints.P ?? pose.joints.S;
+      if (!pt) return false;
+      ptOut[0] = pt[0];
+      ptOut[1] = pt[1];
+      return true;
     };
 
     if (!fixedAnchor) {
@@ -248,20 +313,26 @@ function computeResiduals(
   }
 
   // 3. Soft penalty residuals (length ratio & min transmission angle)
-  const is6 = evaluator.mechanismType !== 'fourbar';
-  const d1 = Math.hypot(v[2]! - v[0]!, v[3]! - v[1]!);
-  const a = is6 ? v[6]! : v[4]!;
-  const b = is6 ? v[7]! : v[5]!;
-  const cLen = is6 ? v[8]! : v[6]!;
-  let sLen = Math.min(d1, a, b, cLen);
-  let lLen = Math.max(d1, a, b, cLen);
-  if (is6) {
+  let ratio = 1;
+  const mt = evaluator.mechanismType;
+  if (mt === 'fourbar') {
+    const d1 = Math.hypot(v[2]! - v[0]!, v[3]! - v[1]!);
+    const sLen = Math.min(d1, v[4]!, v[5]!, v[6]!);
+    const lLen = Math.max(d1, v[4]!, v[5]!, v[6]!);
+    ratio = lLen / Math.max(sLen, 1e-6);
+  } else if (mt === 'watt2' || mt === 'watt2Ternary' || mt === 'stephenson3' || mt === 'stephenson3B') {
+    const d1 = Math.hypot(v[2]! - v[0]!, v[3]! - v[1]!);
     const d46 = Math.hypot(v[4]! - v[2]!, v[5]! - v[3]!);
     const d26 = Math.hypot(v[4]! - v[0]!, v[5]! - v[1]!);
-    sLen = Math.min(sLen, v[11]!, v[12]!);
-    lLen = Math.max(lLen, v[11]!, v[12]!, d46, d26);
+    const sLen = Math.min(d1, v[6]!, v[7]!, v[8]!, v[11]!, v[12]!);
+    const lLen = Math.max(d1, v[6]!, v[7]!, v[8]!, v[11]!, v[12]!, d46, d26);
+    ratio = lLen / Math.max(sLen, 1e-6);
+  } else if (mt === 'watt1' || mt === 'watt1Ternary' || mt === 'stephenson1' || mt === 'stephenson2A' || mt === 'stephenson2B') {
+    const d1 = Math.hypot(v[2]! - v[0]!, v[3]! - v[1]!);
+    const sLen = Math.min(d1, v[4]!, v[5]!, v[6]!, v[11]!, v[12]!);
+    const lLen = Math.max(d1, v[4]!, v[5]!, v[6]!, v[11]!, v[12]!);
+    ratio = lLen / Math.max(sLen, 1e-6);
   }
-  const ratio = lLen / Math.max(sLen, 1e-6);
   const scaleRef = target.diagonal * 0.01;
 
   outRes[rIdx++] =
@@ -295,7 +366,10 @@ export function polishMechanismLM(
   evaluator: MechanismEvaluator,
   options: LMOptions = {},
 ): { vector: Float64Array; branches: Branch[]; fitness: FitnessResult } {
-  const maxIter = options.maxIterations ?? 28;
+  const requestedIter = options.maxIterations ?? 28;
+  const maxIter = isIterativeMechanismType(evaluator.mechanismType)
+    ? Math.min(requestedIter, 5)
+    : requestedIter;
   const dim = evaluator.dim;
   const mPath = evaluator.hasPath ? 2 * evaluator.target.n : 0;
   const mTimed = 2 * evaluator.timedPins.length;

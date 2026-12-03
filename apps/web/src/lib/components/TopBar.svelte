@@ -1,6 +1,7 @@
 <script lang="ts">
   import { getPresetsByType, type MechanismType } from '@linkage-studio/core';
   import { studio } from '../state/studio.svelte.js';
+  import { inverse } from '../state/inverse.svelte.js';
   import { buildShareUrl } from '../io/shareLink.js';
   import { copyTextToClipboard, downloadTextFile } from '../io/download.js';
   import ExportMenu from './ExportMenu.svelte';
@@ -220,8 +221,8 @@
         type="button"
         id="btn-undo"
         class="btn-icon"
-        disabled={!studio.canUndo}
-        onclick={() => studio.undo()}
+        disabled={studio.mode === 'inverse' ? !inverse.canUndo : !studio.canUndo}
+        onclick={() => (studio.mode === 'inverse' ? inverse.undo() : studio.undo())}
         title="Undo (Ctrl+Z)"
         aria-label="Undo"
       >
@@ -231,8 +232,8 @@
         type="button"
         id="btn-redo"
         class="btn-icon"
-        disabled={!studio.canRedo}
-        onclick={() => studio.redo()}
+        disabled={studio.mode === 'inverse' ? !inverse.canRedo : !studio.canRedo}
+        onclick={() => (studio.mode === 'inverse' ? inverse.redo() : studio.redo())}
         title="Redo (Ctrl+Shift+Z)"
         aria-label="Redo"
       >

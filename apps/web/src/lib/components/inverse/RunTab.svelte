@@ -1,24 +1,64 @@
 <script lang="ts">
-  import type { MechanismType } from '@linkage-studio/core';
+  import { getCatalogueEntry, type MechanismSpeedTier, type MechanismType } from '@linkage-studio/core';
   import { estimateSynthesisDurationMs, isIterativeMechanismType } from '@linkage-studio/synth';
   import { inverse } from '../../state/inverse.svelte.js';
   import { studio } from '../../state/studio.svelte.js';
 
   const canRun = $derived(inverse.canRunSynthesis);
-  const canRefine = $derived(canRun);
+  const refineSeedMech = $derived(inverse.activePreviewMechanism ?? studio.mechanism);
+  const refineSeedLabel = $derived.by(() => {
+    const entry = getCatalogueEntry(refineSeedMech.type);
+    const name = entry?.shortName ?? refineSeedMech.type;
+    return inverse.activePreviewMechanism
+      ? `${name} (selected candidate)`
+      : `${name} (open Forward design)`;
+  });
+  const canRefine = $derived(canRun && refineSeedMech.type !== 'custom');
 
-  const mechOptions: Array<{ id: MechanismType; label: string; iterative?: boolean }> = [
-    { id: 'fourbar', label: '4-Bar Linkage' },
-    { id: 'watt1', label: 'Watt I · Binary (6-Bar)' },
-    { id: 'watt1Ternary', label: 'Watt I · Ternary (6-Bar)' },
-    { id: 'watt2', label: 'Watt II · Binary (6-Bar)' },
-    { id: 'watt2Ternary', label: 'Watt II · Ternary (6-Bar)' },
-    { id: 'stephenson1', label: 'Stephenson I (6-Bar)' },
-    { id: 'stephenson2A', label: 'Stephenson II · Ternary (Triad)', iterative: true },
-    { id: 'stephenson2B', label: 'Stephenson II · Binary (Triad)', iterative: true },
-    { id: 'stephenson3', label: 'Stephenson III · Crank (6-Bar)' },
-    { id: 'stephenson3B', label: 'Stephenson III · Path (Triad)', iterative: true },
+  interface MechOption {
+    id: MechanismType;
+    label: string;
+    speedTier: MechanismSpeedTier;
+  }
+
+  const SPEED_GROUPS: Array<{
+    tier: MechanismSpeedTier;
+    title: string;
+    badge: string;
+    options: MechOption[];
+  }> = [
+    {
+      tier: 'fast',
+      title: 'Fast · Closed-Form (4-Bar)',
+      badge: 'Fast',
+      options: [{ id: 'fourbar', label: '4-Bar Linkage', speedTier: 'fast' }],
+    },
+    {
+      tier: 'medium',
+      title: 'Moderate · Closed-Form 6-Bar',
+      badge: 'Med',
+      options: [
+        { id: 'watt1', label: 'Watt I · Binary (6-Bar)', speedTier: 'medium' },
+        { id: 'watt1Ternary', label: 'Watt I · Ternary (6-Bar)', speedTier: 'medium' },
+        { id: 'watt2', label: 'Watt II · Binary (6-Bar)', speedTier: 'medium' },
+        { id: 'watt2Ternary', label: 'Watt II · Ternary (6-Bar)', speedTier: 'medium' },
+        { id: 'stephenson1', label: 'Stephenson I (6-Bar)', speedTier: 'medium' },
+        { id: 'stephenson3', label: 'Stephenson III · Crank (6-Bar)', speedTier: 'medium' },
+      ],
+    },
+    {
+      tier: 'slow',
+      title: 'Slow · Iterative Newton Triad (~5×)',
+      badge: 'Slow ~5×',
+      options: [
+        { id: 'stephenson2A', label: 'Stephenson II · Ternary (Triad)', speedTier: 'slow' },
+        { id: 'stephenson2B', label: 'Stephenson II · Binary (Triad)', speedTier: 'slow' },
+        { id: 'stephenson3B', label: 'Stephenson III · Path (Triad)', speedTier: 'slow' },
+      ],
+    },
   ];
+
+  let expandedInfoId = $state<MechanismType | null>(null);
 
   const hasIterativeSelected = $derived(
     inverse.selectedMechanismTypes.some((t) => isIterativeMechanismType(t)),
@@ -50,40 +90,95 @@
   });
 
   async function handleRefineCurrent() {
-    await inverse.refineCurrentMechanism(studio.mechanism);
+    const res = await inverse.refineCurrentMechanism(refineSeedMech);
+    if (res && inverse.lastRefineSummary) {
+      studio.showNotice(inverse.lastRefineSummary, 'success', 4500);
+    }
   }
 </script>
 
 <div class="inv-section">
   <div class="card">
-    <h4>Mechanism Types (Parallel)</h4>
-    <div class="mech-checks">
-      {#each mechOptions as opt (opt.id)}
-        {@const checked = inverse.selectedMechanismTypes.includes(opt.id)}
-        {@const st = inverse.atlasStatuses[opt.id]}
-        <label class="checkbox-inline">
-          <input
-            type="checkbox"
-            id="mech-type-{opt.id}"
-            checked={checked}
-            disabled={inverse.running || (checked && inverse.selectedMechanismTypes.length === 1)}
-            onchange={() => inverse.toggleMechanismType(opt.id)}
-          />
-          <span>{opt.label}</span>
-          {#if checked}
-            <span class="atlas-pill status-{st.state}" style="margin-left: auto">
-              {#if st.state === 'ready'}
-                {st.count.toLocaleString()} shapes
-              {:else if st.state === 'loading'}
-                Loading…
-              {:else if st.state === 'unavailable'}
-                DE only
-              {:else}
-                Atlas ready on run
-              {/if}
-            </span>
-          {/if}
-        </label>
+    <div class="card-head-row">
+      <h4>Mechanism Types (Parallel)</h4>
+      <span class="head-hint">Click ⓘ for strengths &amp; limits</span>
+    </div>
+
+    <div class="speed-groups">
+      {#each SPEED_GROUPS as grp (grp.tier)}
+        <div class="speed-group tier-{grp.tier}">
+          <div class="speed-group-head">
+            <span class="speed-group-title">{grp.title}</span>
+            <span class="speed-pill speed-{grp.tier}">{grp.badge}</span>
+          </div>
+          <div class="mech-checks">
+            {#each grp.options as opt (opt.id)}
+              {@const checked = inverse.selectedMechanismTypes.includes(opt.id)}
+              {@const st = inverse.atlasStatuses[opt.id]}
+              {@const info = getCatalogueEntry(opt.id)}
+              <div class="mech-row-wrap">
+                <div class="mech-row">
+                  <label class="checkbox-inline">
+                    <input
+                      type="checkbox"
+                      id="mech-type-{opt.id}"
+                      checked={checked}
+                      disabled={inverse.running || (checked && inverse.selectedMechanismTypes.length === 1)}
+                      onchange={() => inverse.toggleMechanismType(opt.id)}
+                    />
+                    <span class="mech-label">{opt.label}</span>
+                  </label>
+                  <div class="mech-row-right">
+                    {#if checked}
+                      <span class="atlas-pill status-{st.state}">
+                        {#if st.state === 'ready'}
+                          {st.count.toLocaleString()}
+                        {:else if st.state === 'loading'}
+                          Loading…
+                        {:else if st.state === 'unavailable'}
+                          DE
+                        {:else}
+                          Ready
+                        {/if}
+                      </span>
+                    {/if}
+                    <button
+                      type="button"
+                      class="info-btn"
+                      class:active={expandedInfoId === opt.id}
+                      aria-expanded={expandedInfoId === opt.id}
+                      aria-label="About {opt.label}"
+                      title="View what {opt.label} is good at and its limitations"
+                      onclick={() => (expandedInfoId = expandedInfoId === opt.id ? null : opt.id)}
+                    >
+                      i
+                    </button>
+                  </div>
+                </div>
+                {#if expandedInfoId === opt.id && info}
+                  <div class="mech-info-drawer">
+                    <div class="info-block">
+                      <strong class="info-good">Good at:</strong>
+                      <ul>
+                        {#each info.bestFor as b (b)}
+                          <li>{b}</li>
+                        {/each}
+                      </ul>
+                    </div>
+                    <div class="info-block">
+                      <strong class="info-limit">Limitations:</strong>
+                      <ul>
+                        {#each info.limitations as l (l)}
+                          <li>{l}</li>
+                        {/each}
+                      </ul>
+                    </div>
+                  </div>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        </div>
       {/each}
     </div>
   </div>
@@ -132,8 +227,8 @@
       </button>
     </div>
     {#if hasIterativeSelected}
-      <p style="margin:6px 0 0; font-size:11px; color:var(--text-muted);" id="iterative-eta-note">
-        Iterative Newton-triad types take ~5× longer per evaluation; effort budgets scale automatically.
+      <p style="margin:6px 0 0; font-size:11px; color:var(--warning);" id="iterative-eta-note">
+        Slow iterative Newton-triad types are selected (~5× slower per evaluation); effort budgets scale automatically.
       </p>
     {/if}
 
@@ -202,7 +297,9 @@
         type="button"
         id="btn-refine-current"
         disabled={!canRefine}
-        title="Run local Levenberg-Marquardt polish starting from the current Forward-mode mechanism"
+        title={refineSeedMech.type === 'custom'
+          ? 'Custom Graph mechanisms are not yet supported by Refine Current'
+          : `Run seeded search + LM polish starting from ${refineSeedLabel}`}
         onclick={() => void handleRefineCurrent()}
       >
         Refine Current
@@ -218,6 +315,9 @@
       </button>
     {/if}
   </div>
+  <div class="refine-seed-note">
+    Refine seed: <strong>{refineSeedLabel}</strong>
+  </div>
 
   {#if inverse.running || inverse.stage === 'done'}
     <div class="progress-card">
@@ -226,9 +326,9 @@
           {#if inverse.stage === 'atlas'}
             {inverse.stageDetail ?? 'Stage 1: Atlas lookup…'}
           {:else if inverse.stage === 'search'}
-            Stage 2: Global jDE search…
+            {inverse.stageDetail ?? 'Stage 2: Global jDE search…'}
           {:else if inverse.stage === 'polish'}
-            Stage 3: LM local polish…
+            {inverse.stageDetail ?? 'Stage 3: LM local polish…'}
           {:else}
             Complete ({inverse.candidates.length} candidates)
           {/if}
@@ -281,18 +381,189 @@
     flex-direction: column;
     gap: 8px;
     padding: 10px;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-md);
     border: 1px solid var(--border);
-    background: var(--bg-surface-subtle);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .card-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .head-hint {
+    font-size: 10px;
+    color: var(--text-muted);
   }
 
   h4 {
     margin: 0;
     font-size: 11px;
-    font-weight: 600;
-    color: var(--text-secondary);
+    font-weight: 700;
+    color: var(--text-primary);
     text-transform: uppercase;
     letter-spacing: 0.03em;
+  }
+
+  .speed-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .speed-group {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 6px 7px;
+    background: var(--bg-surface-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .speed-group.tier-fast {
+    border-left: 3px solid var(--success);
+  }
+
+  .speed-group.tier-medium {
+    border-left: 3px solid var(--accent);
+  }
+
+  .speed-group.tier-slow {
+    border-left: 3px solid var(--warning);
+    background: color-mix(in srgb, var(--warning) 6%, var(--bg-surface-subtle));
+  }
+
+  .speed-group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding-bottom: 3px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .speed-group-title {
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+  }
+
+  .speed-pill {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  .speed-pill.speed-fast {
+    background: var(--success-soft);
+    color: var(--success);
+  }
+
+  .speed-pill.speed-medium {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .speed-pill.speed-slow {
+    background: var(--warning-soft);
+    color: var(--warning);
+  }
+
+  .mech-row-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .mech-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .mech-row-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .mech-label {
+    font-size: 11.5px;
+    color: var(--text-primary);
+  }
+
+  .info-btn {
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    font-style: italic;
+    font-family: Georgia, serif;
+    color: var(--text-muted);
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .info-btn:hover,
+  .info-btn.active {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  .mech-info-drawer {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 7px 8px;
+    font-size: 10.5px;
+    line-height: 1.38;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .info-block ul {
+    margin: 2px 0 0 14px;
+    padding: 0;
+    color: var(--text-secondary);
+  }
+
+  .info-block li {
+    margin-bottom: 2px;
+  }
+
+  .info-good {
+    color: var(--success);
+  }
+
+  .info-limit {
+    color: var(--warning);
+  }
+
+  .refine-seed-note {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    margin-top: -4px;
+  }
+
+  .refine-seed-note strong {
+    color: var(--text-secondary);
   }
 
   .mech-checks {

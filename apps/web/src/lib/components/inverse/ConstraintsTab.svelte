@@ -642,8 +642,14 @@
   h3 {
     margin: 0;
     font-size: 12px;
-    font-weight: 600;
-    color: var(--text-primary);
+    font-weight: 700;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    font-size: 10.5px;
+    padding: 4px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-section-tint);
   }
 
   .mt {
@@ -654,10 +660,11 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 8px 10px;
+    padding: 9px 10px;
     border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    background: var(--bg-surface-subtle);
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-sm);
   }
 
   .constraint-row,

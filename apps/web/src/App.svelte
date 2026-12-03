@@ -176,8 +176,21 @@
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         if (isEditingText && (e.target as HTMLInputElement).type === 'text') return;
         e.preventDefault();
-        if (e.shiftKey) studio.redo();
-        else studio.undo();
+        if (studio.mode === 'inverse') {
+          if (e.shiftKey) inverse.redo();
+          else inverse.undo();
+        } else {
+          if (e.shiftKey) studio.redo();
+          else studio.undo();
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        if (isEditingText && (e.target as HTMLInputElement).type === 'text') return;
+        e.preventDefault();
+        if (studio.mode === 'inverse') inverse.redo();
+        else studio.redo();
         return;
       }
 

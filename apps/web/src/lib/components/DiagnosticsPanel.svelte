@@ -348,10 +348,11 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 11px 12px;
+    padding: 10px 12px;
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
-    background: var(--bg-surface-subtle);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-sm);
   }
 
   .card-head {
@@ -359,15 +360,20 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    margin: -10px -12px 2px;
+    padding: 6px 12px;
+    background: var(--bg-section-tint);
+    border-bottom: 1px solid var(--border);
+    border-radius: calc(var(--radius-md) - 1px) calc(var(--radius-md) - 1px) 0 0;
   }
 
   .card-head h2 {
     margin: 0;
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.05em;
-    color: var(--text-muted);
+    color: var(--text-secondary);
   }
 
   .loop-block,

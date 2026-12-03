@@ -1,10 +1,12 @@
 <script lang="ts">
-  import { degToRad, mmToDisplay, radToDeg } from '@linkage-studio/core';
+  import { degToRad, getCatalogueEntry, mmToDisplay, radToDeg } from '@linkage-studio/core';
   import { studio, type LockKey } from '../state/studio.svelte.js';
   import NumericInput from './NumericInput.svelte';
   import MechanismSchematic from './MechanismSchematic.svelte';
 
   const m = $derived(studio.mechanism);
+  const mechInfo = $derived(getCatalogueEntry(m.type));
+  let showMechInfo = $state(false);
 
   function formatLen(mm: number): string {
     return `${mmToDisplay(mm, studio.unit).toFixed(studio.unit === 'in' ? 3 : 2)} ${studio.unit}`;
@@ -172,6 +174,45 @@
 
 <div class="params-panel">
   <MechanismSchematic type={m.type} />
+
+  {#if mechInfo}
+    <div class="mech-about-card">
+      <button
+        type="button"
+        class="mech-about-toggle"
+        aria-expanded={showMechInfo}
+        onclick={() => (showMechInfo = !showMechInfo)}
+      >
+        <span class="about-title">
+          <strong>{mechInfo.name}</strong>
+          <span class="speed-pill speed-{mechInfo.speedTier}">
+            {mechInfo.speedTier === 'fast' ? 'Fast' : mechInfo.speedTier === 'medium' ? 'Med' : 'Slow ~5×'}
+          </span>
+        </span>
+        <span class="about-chevron">{showMechInfo ? '▾' : '▸'} Strengths &amp; limits</span>
+      </button>
+      {#if showMechInfo}
+        <div class="mech-about-body">
+          <div class="about-block">
+            <strong class="good">Good at:</strong>
+            <ul>
+              {#each mechInfo.bestFor as b (b)}
+                <li>{b}</li>
+              {/each}
+            </ul>
+          </div>
+          <div class="about-block">
+            <strong class="limit">Limitations:</strong>
+            <ul>
+              {#each mechInfo.limitations as l (l)}
+                <li>{l}</li>
+              {/each}
+            </ul>
+          </div>
+        </div>
+      {/if}
+    </div>
+  {/if}
 
 {#if m.type === 'custom'}
   <section class="section">
@@ -627,35 +668,127 @@
   .params-panel {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
+  }
+
+  .mech-about-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-sm);
+    overflow: hidden;
+  }
+
+  .mech-about-toggle {
+    width: 100%;
+    border: none;
+    border-radius: 0;
+    background: var(--bg-section-tint);
+    padding: 6px 9px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11px;
+    text-align: left;
+  }
+
+  .mech-about-toggle:hover {
+    background: var(--bg-hover);
+  }
+
+  .about-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-primary);
+  }
+
+  .about-chevron {
+    font-size: 10px;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+
+  .speed-pill {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+  }
+
+  .speed-pill.speed-fast {
+    background: var(--success-soft);
+    color: var(--success);
+  }
+
+  .speed-pill.speed-medium {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .speed-pill.speed-slow {
+    background: var(--warning-soft);
+    color: var(--warning);
+  }
+
+  .mech-about-body {
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 11px;
+    line-height: 1.38;
+    border-top: 1px solid var(--border);
+  }
+
+  .about-block ul {
+    margin: 2px 0 0 15px;
+    padding: 0;
+    color: var(--text-secondary);
+  }
+
+  .about-block li {
+    margin-bottom: 2px;
+  }
+
+  .about-block .good {
+    color: var(--success);
+  }
+
+  .about-block .limit {
+    color: var(--warning);
   }
 
   .section {
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding-bottom: 11px;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .section:last-child {
-    border-bottom: none;
-    padding-bottom: 0;
+    padding: 10px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-sm);
   }
 
   .section-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    margin: -10px -10px 2px;
+    padding: 6px 10px;
+    background: var(--bg-section-tint);
+    border-bottom: 1px solid var(--border);
+    border-radius: calc(var(--radius-md) - 1px) calc(var(--radius-md) - 1px) 0 0;
   }
 
   .section-header h2 {
     margin: 0;
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.05em;
-    color: var(--text-muted);
+    color: var(--text-secondary);
   }
 
   .ground-readout {

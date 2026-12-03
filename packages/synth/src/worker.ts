@@ -12,14 +12,25 @@ import {
 } from '@linkage-studio/core';
 import { lookupAtlasSeeds, type AtlasSeed } from './atlas.js';
 import { lookupOpenAtlasSeeds } from './openAtlasSearch.js';
-import { deriveSearchBoundsForMechanism, dimForMechanismType } from './constraints.js';
+import {
+  branchesOfMechanism,
+  deriveSearchBoundsForMechanism,
+  dimForMechanismType,
+  mechanismToVector,
+} from './constraints.js';
 import { copyFitness, createEmptyFitness, MechanismEvaluator } from './fitness.js';
 import { runHybridExactSynthesis } from './hybridExact.js';
 import { JDEIsland } from './jde.js';
 import { polishMechanismLM } from './lm.js';
-import { preprocessTargetForSynthesis, refineCurrentMechanism } from './pipeline.js';
+import { buildRefinementSeeds, preprocessTargetForSynthesis } from './pipeline.js';
 import { finalizeCandidate, rankAndDedupeRaw, type RawCandidate } from './rank.js';
-import type { EffortPreset, SynthesisCandidate, SynthesisConstraints, SynthesisProgress } from './types.js';
+import {
+  estimateSynthesisDurationMs,
+  type EffortPreset,
+  type SynthesisCandidate,
+  type SynthesisConstraints,
+  type SynthesisProgress,
+} from './types.js';
 
 export interface SerializedRawCandidate {
   x: number[];
@@ -100,6 +111,9 @@ export type WorkerInMessage =
       loads?: SessionLoads;
       rpm?: number;
       physical?: SessionPhysical | null;
+      effort?: EffortPreset;
+      timeBudgetMs?: number;
+      seed?: number;
     };
 
 export type WorkerOutMessage =
@@ -171,9 +185,16 @@ export type WorkerOutMessage =
       elapsedMs: number;
     }
   | {
+      type: 'refine-progress';
+      runId: number;
+      progress: SynthesisProgress;
+    }
+  | {
       type: 'refine-done';
       runId: number;
       candidate: SynthesisCandidate;
+      candidates: SynthesisCandidate[];
+      startingRmsMm: number | null;
       evaluations: number;
       elapsedMs: number;
     }
@@ -512,6 +533,184 @@ function handlePolishBatch(msg: Extract<WorkerInMessage, { type: 'polish-batch' 
   });
 }
 
+function runRefineCurrentAsync(
+  msg: Extract<WorkerInMessage, { type: 'refine-current' }>,
+): void {
+  activeRunId = msg.runId;
+  const startTime = performance.now();
+  const mechType = msg.mechanism.type;
+  const resampled = preprocessTargetForSynthesis(msg.target);
+  const bounds = deriveSearchBoundsForMechanism(mechType, resampled, msg.constraints);
+  const evaluator = new MechanismEvaluator(
+    mechType,
+    resampled,
+    msg.target.placement,
+    msg.constraints,
+    256,
+    msg.target,
+    msg.loads,
+    msg.rpm,
+    msg.physical,
+  );
+
+  const startVec = mechanismToVector(msg.mechanism);
+  const startBranches = branchesOfMechanism(msg.mechanism);
+  const dim = evaluator.dim;
+  for (let d = 0; d < dim; d++) {
+    if (bounds.min[d]! === bounds.max[d]!) continue;
+    if (startVec[d]! < bounds.min[d]!) {
+      bounds.min[d] = startVec[d]! - Math.abs(startVec[d]!) * 0.25 - 10;
+    }
+    if (startVec[d]! > bounds.max[d]!) {
+      bounds.max[d] = startVec[d]! + Math.abs(startVec[d]!) * 0.25 + 10;
+    }
+  }
+
+  const budgetMs =
+    msg.timeBudgetMs ??
+    Math.max(1200, Math.round(estimateSynthesisDurationMs([mechType], msg.effort ?? 'quick') * 0.75));
+  const searchBudgetMs = Math.max(400, budgetMs * 0.82);
+  const popSize = Math.max(50, 8 * dim);
+  const seedCount = Math.floor(popSize * 0.65);
+
+  const seeds = buildRefinementSeeds(
+    startVec,
+    startBranches,
+    bounds,
+    evaluator,
+    seedCount,
+    msg.seed ?? 2026,
+    resampled.diagonal,
+  );
+  const startingRmsMm = Number.isFinite(seeds[0]!.fitness.rmsMm) ? seeds[0]!.fitness.rmsMm : null;
+
+  const island = new JDEIsland(
+    {
+      mechanismType: mechType,
+      popSize,
+      seed: (msg.seed ?? 2026) + 17,
+      bounds,
+      fullRotation: msg.constraints.fullRotation,
+    },
+    evaluator,
+    seeds,
+  );
+
+  let lastReportTime = 0;
+
+  function finishRefine(cancelled: boolean): void {
+    post({
+      type: 'refine-progress',
+      runId: msg.runId,
+      progress: {
+        stage: 'polish',
+        stageDetail: 'LM local polish on refined designs…',
+        progress: 0.9,
+        elapsedMs: performance.now() - startTime,
+        evaluations: evaluator.evaluations,
+        bestRmsMm: island.pop[island.bestIndex]?.fitness.feasible
+          ? island.pop[island.bestIndex]!.fitness.rmsMm
+          : null,
+        bestFeasible: island.pop[island.bestIndex]?.fitness.feasible ?? false,
+        candidates: [],
+      },
+    });
+
+    const rawPool: RawCandidate[] = [
+      { vector: new Float64Array(startVec), branches: [...startBranches], fitness: seeds[0]!.fitness },
+    ];
+    for (const ind of island.pop) {
+      const f = createEmptyFitness();
+      copyFitness(ind.fitness, f);
+      rawPool.push({ vector: new Float64Array(ind.x), branches: [...ind.branches], fitness: f });
+    }
+    const prePolish = rankAndDedupeRaw(rawPool, resampled.diagonal, 6, 0.015);
+    const polishedRaw: RawCandidate[] = [];
+    for (const cand of prePolish) {
+      polishedRaw.push(
+        polishMechanismLM(cand.vector, cand.branches, bounds, evaluator, {
+          maxIterations: cancelled ? 12 : 35,
+        }),
+      );
+    }
+
+    const finalRaw = rankAndDedupeRaw(polishedRaw, resampled.diagonal, 6, 0.015);
+    const candidates = finalRaw.map((raw, idx) =>
+      finalizeCandidate(raw, idx, resampled, msg.target.placement, msg.constraints, evaluator, true),
+    );
+    const elapsedMs = performance.now() - startTime;
+
+    post({
+      type: 'refine-done',
+      runId: msg.runId,
+      candidate: candidates[0]!,
+      candidates,
+      startingRmsMm,
+      evaluations: evaluator.evaluations,
+      elapsedMs,
+    });
+  }
+
+  function tickChunk(): void {
+    if (cancelledRunId === msg.runId || activeRunId !== msg.runId) {
+      finishRefine(true);
+      return;
+    }
+
+    const chunkStart = performance.now();
+    while (performance.now() - chunkStart < 24) {
+      const elapsed = performance.now() - startTime;
+      if (elapsed >= searchBudgetMs) {
+        finishRefine(false);
+        return;
+      }
+      island.stepGeneration(evaluator);
+      const best = island.pop[island.bestIndex]!;
+      if (
+        best.fitness.feasible &&
+        best.fitness.rmsMm < resampled.diagonal * 0.0005 &&
+        island.generation >= 20
+      ) {
+        finishRefine(false);
+        return;
+      }
+    }
+
+    const now = performance.now();
+    if (now - lastReportTime >= 150) {
+      lastReportTime = now;
+      const best = island.pop[island.bestIndex]!;
+      const preview = finalizeCandidate(
+        { vector: best.x, branches: best.branches, fitness: best.fitness },
+        0,
+        resampled,
+        msg.target.placement,
+        msg.constraints,
+        evaluator,
+        false,
+      );
+      post({
+        type: 'refine-progress',
+        runId: msg.runId,
+        progress: {
+          stage: 'search',
+          stageDetail: 'Refining around current design…',
+          progress: Math.min(0.86, (now - startTime) / Math.max(1, budgetMs)),
+          elapsedMs: now - startTime,
+          evaluations: evaluator.evaluations,
+          bestRmsMm: best.fitness.feasible ? best.fitness.rmsMm : null,
+          bestFeasible: best.fitness.feasible,
+          candidates: [preview],
+        },
+      });
+    }
+
+    setTimeout(tickChunk, 0);
+  }
+
+  tickChunk();
+}
+
 self.onmessage = (event: MessageEvent<WorkerInMessage>) => {
   const msg = event.data;
   try {
@@ -558,21 +757,7 @@ self.onmessage = (event: MessageEvent<WorkerInMessage>) => {
     } else if (msg.type === 'polish-batch') {
       handlePolishBatch(msg);
     } else if (msg.type === 'refine-current') {
-      const res = refineCurrentMechanism(
-        msg.mechanism,
-        msg.target,
-        msg.constraints,
-        msg.loads,
-        msg.rpm,
-        msg.physical,
-      );
-      post({
-        type: 'refine-done',
-        runId: msg.runId,
-        candidate: res.candidate,
-        evaluations: res.evaluations,
-        elapsedMs: res.elapsedMs,
-      });
+      runRefineCurrentAsync(msg);
     }
   } catch (err) {
     post({

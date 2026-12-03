@@ -151,73 +151,13 @@
 </script>
 
 <div class="inv-section">
-  <div class="section-header">
-    <h3>Canvas Tool</h3>
-    <div class="btn-row">
-      <button
-        type="button"
-        id="tool-spline"
-        class:active={inverse.targetTool === 'spline'}
-        onclick={() => (inverse.targetTool = 'spline')}
-        title="Click canvas to add spline points; drag to move; right-click to delete"
-      >
-        Spline
-      </button>
-      <button
-        type="button"
-        id="tool-freehand"
-        class:active={inverse.targetTool === 'freehand'}
-        onclick={() => (inverse.targetTool = 'freehand')}
-        title="Draw freehand curve; automatically smoothed to editable spline"
-      >
-        Freehand
-      </button>
-      <button
-        type="button"
-        id="tool-select"
-        class:active={inverse.targetTool === 'select'}
-        onclick={() => (inverse.targetTool = 'select')}
-        title="Drag target to reposition"
-      >
-        Move
-      </button>
-      <button
-        type="button"
-        id="tool-timing"
-        class:active={inverse.targetTool === 'timing'}
-        onclick={() => (inverse.targetTool = 'timing')}
-        title="Click along target path to pin a crank angle"
-      >
-        Timing
-      </button>
-      <button
-        type="button"
-        id="tool-precision"
-        class:active={inverse.targetTool === 'precision'}
-        onclick={() => (inverse.targetTool = 'precision')}
-        title="Click canvas to place ordered precision points; drag to move"
-      >
-        Precision
-      </button>
+  <div class="subsection">
+    <div class="row-between">
+      <h3>Target Path</h3>
+      <span class="hint">Use the floating canvas toolbar to draw or move</span>
     </div>
-  </div>
-
-  <p class="hint">
-    {#if inverse.targetTool === 'spline'}
-      Click empty canvas to add spline points. Drag handles to adjust; right-click a handle to remove it.
-    {:else if inverse.targetTool === 'freehand'}
-      Click and drag on the canvas to sketch a curve. Release to smooth into an editable spline.
-    {:else if inverse.targetTool === 'timing'}
-      Click near any point on the target path to add a crank-angle timing pin.
-    {:else if inverse.targetTool === 'precision'}
-      Click on the canvas to add ordered precision points (up to 9 untimed / 5 timed for 4-bars). Drag to move.
-    {:else}
-      Drag the target path on the canvas to reposition it.
-    {/if}
-  </p>
-
-  <div class="row-between">
-    <span class="field-label">Samples</span>
+    <div class="row-between">
+      <span class="field-label">Samples</span>
     <div class="btn-row">
       <button type="button" id="sample-oval" onclick={() => { inverse.loadSampleTarget('oval'); studio.requestFitView(); }}>
         Oval
@@ -239,39 +179,42 @@
       </button>
     </div>
   </div>
+  </div>
 
   {#if inverse.target && resampled}
-    <div class="stats-grid">
-      <div>
-        <span class="stat-k">Span</span>
-        <span class="stat-v">{resampled.bounds.width.toFixed(1)} × {resampled.bounds.height.toFixed(1)} mm</span>
+    <div class="subsection">
+      <div class="stats-grid">
+        <div>
+          <span class="stat-k">Span</span>
+          <span class="stat-v">{resampled.bounds.width.toFixed(1)} × {resampled.bounds.height.toFixed(1)} mm</span>
+        </div>
+        <div>
+          <span class="stat-k">Length</span>
+          <span class="stat-v">{resampled.arcLength.toFixed(1)} mm ({resampled.n} pts)</span>
+        </div>
       </div>
-      <div>
-        <span class="stat-k">Length</span>
-        <span class="stat-v">{resampled.arcLength.toFixed(1)} mm ({resampled.n} pts)</span>
-      </div>
-    </div>
 
-    <div class="row-between">
-      <label class="checkbox-inline">
-        <input
-          type="checkbox"
-          id="target-closed-toggle"
-          checked={inverse.target.closed}
-          onchange={(e) => inverse.setTargetClosed((e.currentTarget as HTMLInputElement).checked)}
-        />
-        <span>Closed loop</span>
-      </label>
-      <div class="btn-row">
-        <button type="button" title="Scale target down 10%" onclick={() => inverse.transformTarget(0, 0, 0, 0.9)}>
-          −10%
-        </button>
-        <button type="button" title="Scale target up 10%" onclick={() => inverse.transformTarget(0, 0, 0, 1.1)}>
-          +10%
-        </button>
-        <button type="button" title="Rotate target CCW 15°" onclick={() => inverse.transformTarget(0, 0, Math.PI / 12, 1)}>
-          ↻15°
-        </button>
+      <div class="row-between">
+        <label class="checkbox-inline">
+          <input
+            type="checkbox"
+            id="target-closed-toggle"
+            checked={inverse.target.closed}
+            onchange={(e) => inverse.setTargetClosed((e.currentTarget as HTMLInputElement).checked)}
+          />
+          <span>Closed loop</span>
+        </label>
+        <div class="btn-row">
+          <button type="button" title="Scale target down 10%" onclick={() => inverse.transformTarget(0, 0, 0, 0.9)}>
+            −10%
+          </button>
+          <button type="button" title="Scale target up 10%" onclick={() => inverse.transformTarget(0, 0, 0, 1.1)}>
+            +10%
+          </button>
+          <button type="button" title="Rotate target CCW 15°" onclick={() => inverse.transformTarget(0, 0, Math.PI / 12, 1)}>
+            ↻15°
+          </button>
+        </div>
       </div>
     </div>
 
@@ -733,13 +676,6 @@
     padding: 12px;
   }
 
-  .section-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
   h3,
   h4 {
     margin: 0;
@@ -827,8 +763,11 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding-top: 10px;
-    border-top: 1px solid var(--border);
+    padding: 10px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-sm);
   }
 
   .placement-grid {

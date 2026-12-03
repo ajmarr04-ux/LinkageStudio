@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import {
     getTopologyForMechanism,
     solveMechanismPose,
@@ -11,7 +11,12 @@
   } from '@linkage-studio/core';
   import { studio, type JointId } from '../state/studio.svelte.js';
   import { inverse } from '../state/inverse.svelte.js';
-  import { fitCameraToBounds, screenToWorld, type Camera } from '../canvas/camera.js';
+  import {
+    fitCameraToBounds,
+    screenToWorld,
+    worldToScreen,
+    type Camera,
+  } from '../canvas/camera.js';
   import {
     formatHoverReadout,
     hitTestScene,
@@ -20,11 +25,12 @@
     type HoverTarget,
   } from '../canvas/renderer.js';
   import {
-    hitTestBoxHandle,
+    hitTestAnyBoxHandle,
     hitTestPrecisionPoint,
     hitTestSplineControlPoint,
     renderInverseOverlay,
-    type BoxHandle,
+    type BoxHandleHit,
+    type CoincidentSnapCue,
   } from '../canvas/inverseOverlay.js';
   import { renderAnalysisOverlay } from '../canvas/analysisOverlay.js';
   import { renderPhysicalOverlay } from '../canvas/physicalOverlay.js';
@@ -47,16 +53,26 @@
   let draggingControlIdx = $state<number | null>(null);
   let draggingPrecisionIdx = $state<number | null>(null);
   let drawingFreehand = $state(false);
+  let freehandConnectMode: 'start' | 'end' | null = null;
+  let freehandSnapClosed = false;
   let movingTarget = $state(false);
   let moveTargetLastWorld: Vec2 = [0, 0];
-  let draggingBoxHandle = $state<BoxHandle | null>(null);
+  let moveTargetCamera: Camera = { cx: 45, cy: 15, zoom: 3.4 };
+  let hoveredBoxHandle = $state<BoxHandleHit | null>(null);
+  let draggingBoxHandle = $state<BoxHandleHit | null>(null);
+  let boxAnchorCorner: Vec2 | null = null;
   let drawingBoxAnchor: Vec2 | null = null;
   let drawingPivotId: GroundPivotId | null = null;
   let drawingPivotAnchor: Vec2 | null = null;
+  let snapCue = $state<CoincidentSnapCue | null>(null);
+  let pendingMergeTargetIdx: number | null = null;
 
   let dirty = true;
   let rafId: number | null = null;
   let hasInitialFit = false;
+  let lastHandledFitCounter = 0;
+
+  const SNAP_RADIUS_PX = 14;
 
   const jointIds = $derived(getTopologyForMechanism(studio.mechanism).allJoints);
 
@@ -173,6 +189,9 @@
       showDeviationOverlay: inverse.showDeviationOverlay,
       hoveredControlIdx,
       draggingControlIdx,
+      hoveredBoxHandle,
+      draggingBoxHandle,
+      snapCue,
       targetTool: inverse.targetTool,
       theme: studio.theme,
       burmesterCrankCurve: inverse.burmesterCrankCurve,
@@ -267,6 +286,9 @@
     void hoveredControlIdx;
     void draggingControlIdx;
     void draggingPrecisionIdx;
+    void hoveredBoxHandle;
+    void draggingBoxHandle;
+    void snapCue;
     void camera;
     void width;
     void height;
@@ -275,11 +297,13 @@
     scheduleRedraw();
   });
 
-  // React to fit-view requests (F shortcut or preset load)
+  // React to explicit fit-view requests only (F shortcut or preset load) — untrack fitView() so
+  // editing target paths, bounding boxes, or joints never triggers camera runaway!
   $effect(() => {
     const count = studio.fitViewCounter;
-    if (count > 0 && width > 0 && height > 0) {
-      fitView();
+    if (count > lastHandledFitCounter && width > 0 && height > 0) {
+      lastHandledFitCounter = count;
+      untrack(() => fitView());
     }
   });
 
@@ -373,26 +397,55 @@
     }
 
     if (studio.mode === 'inverse') {
-      const [wx, wy] = screenToWorld(camera, sx, sy, width, height);
+      const [rawWx, rawWy] = screenToWorld(camera, sx, sy, width, height);
+      const snapToGrid = (x: number, y: number): Vec2 => {
+        if (!studio.gridSnap) return [x, y];
+        const p = studio.gridPitchMm;
+        return [Math.round(x / p) * p, Math.round(y / p) * p];
+      };
+      const [wx, wy] = snapToGrid(rawWx, rawWy);
 
-      // 1. Check constraint box corner handles first
-      const boxHandle = hitTestBoxHandle(sx, sy, inverse.constraints.boundingBox, camera, width, height);
-      if (boxHandle) {
-        draggingBoxHandle = boxHandle;
-        canvasEl.setPointerCapture(e.pointerId);
-        return;
+      // 1. Check constraint box & pivot region corner handles first
+      const boxHit = hitTestAnyBoxHandle(
+        sx,
+        sy,
+        inverse.constraints.boundingBox,
+        inverse.constraints.pivotConstraints,
+        camera,
+        width,
+        height,
+      );
+      if (boxHit) {
+        const box =
+          boxHit.target === 'boundingBox'
+            ? inverse.constraints.boundingBox
+            : (() => {
+                const pc = inverse.constraints.pivotConstraints[boxHit.target];
+                return pc?.kind === 'region' ? pc.box : null;
+              })();
+        if (box) {
+          // Anchor the opposite corner so dragging past an edge flips smoothly without jumping
+          const ax = boxHit.handle === 'nw' || boxHit.handle === 'sw' ? box.maxX : box.minX;
+          const ay = boxHit.handle === 'nw' || boxHit.handle === 'ne' ? box.minY : box.maxY;
+          boxAnchorCorner = [ax, ay];
+          draggingBoxHandle = boxHit;
+          inverse.beginTransaction();
+          canvasEl.setPointerCapture(e.pointerId);
+          return;
+        }
       }
 
       // 2. Box draw tool
       if (inverse.targetTool === 'box') {
+        inverse.beginTransaction();
         drawingBoxAnchor = [wx, wy];
         inverse.setBoundingBox({
           minX: wx,
-          maxX: wx + 1,
+          maxX: wx + 2,
           minY: wy,
-          maxY: wy + 1,
-          width: 1,
-          height: 1,
+          maxY: wy + 2,
+          width: 2,
+          height: 2,
         });
         canvasEl.setPointerCapture(e.pointerId);
         return;
@@ -404,12 +457,13 @@
         inverse.targetTool === 'pivot-O4' ||
         inverse.targetTool === 'pivot-O6'
       ) {
+        inverse.beginTransaction();
         const pid = inverse.targetTool.slice(6) as GroundPivotId;
         drawingPivotId = pid;
         drawingPivotAnchor = [wx, wy];
         inverse.setPivotConstraint(pid, {
           kind: 'region',
-          box: { minX: wx, maxX: wx + 1, minY: wy, maxY: wy + 1, width: 1, height: 1 },
+          box: { minX: wx, maxX: wx + 2, minY: wy, maxY: wy + 2, width: 2, height: 2 },
         });
         canvasEl.setPointerCapture(e.pointerId);
         return;
@@ -431,6 +485,7 @@
         height,
       );
       if (precIdx !== null) {
+        inverse.beginTransaction();
         draggingPrecisionIdx = precIdx;
         canvasEl.setPointerCapture(e.pointerId);
         return;
@@ -439,52 +494,97 @@
       // 2e. Interactive 4-point Burmester centre-point curve picking (click near curve to pick O2 / O4)
       if (inverse.burmesterCrankCurve && inverse.targetTool !== 'precision' && inverse.targetTool !== 'freehand') {
         const hitTolMm = 14 / Math.max(0.1, camera.zoom);
-        if (inverse.pickBurmesterPivotAtWorld([wx, wy], hitTolMm)) {
+        if (inverse.pickBurmesterPivotAtWorld([rawWx, rawWy], hitTolMm)) {
           return;
         }
       }
       if (inverse.targetTool === 'precision') {
         inverse.addPrecisionPoint([wx, wy]);
+        inverse.beginTransaction();
         draggingPrecisionIdx = (inverse.target?.precision?.length ?? 1) - 1;
         canvasEl.setPointerCapture(e.pointerId);
         return;
       }
 
-      // 3. Freehand draw tool
+      // 3. Freehand draw tool (with CAD-like snap to open path endpoints)
       if (inverse.targetTool === 'freehand') {
         drawingFreehand = true;
-        inverse.freehandDraft = [[wx, wy]];
+        freehandConnectMode = null;
+        freehandSnapClosed = false;
+        let startPt: Vec2 = [rawWx, rawWy];
+        const ctrl = inverse.target?.controlPoints;
+        if (ctrl && ctrl.length >= 2 && !inverse.target?.closed) {
+          const [s0x, s0y] = worldToScreen(camera, ctrl[0]![0], ctrl[0]![1], width, height);
+          const [sLx, sLy] = worldToScreen(
+            camera,
+            ctrl[ctrl.length - 1]![0],
+            ctrl[ctrl.length - 1]![1],
+            width,
+            height,
+          );
+          if (Math.hypot(sx - sLx, sy - sLy) <= SNAP_RADIUS_PX) {
+            startPt = [ctrl[ctrl.length - 1]![0], ctrl[ctrl.length - 1]![1]];
+            freehandConnectMode = 'end';
+          } else if (Math.hypot(sx - s0x, sy - s0y) <= SNAP_RADIUS_PX) {
+            startPt = [ctrl[0]![0], ctrl[0]![1]];
+            freehandConnectMode = 'start';
+          }
+        }
+        inverse.freehandDraft = [startPt];
+        snapCue = null;
         canvasEl.setPointerCapture(e.pointerId);
         return;
       }
 
-      // 4. Spline tool: drag existing control point or click to add
+      // 4. Spline tool: click near start point of open path (>= 3 pts) to close loop, or drag existing point, or add new
+      const ctrl = inverse.target?.controlPoints;
+      if (
+        inverse.targetTool === 'spline' &&
+        ctrl &&
+        ctrl.length >= 3 &&
+        !inverse.target?.closed
+      ) {
+        const [s0x, s0y] = worldToScreen(camera, ctrl[0]![0], ctrl[0]![1], width, height);
+        if (Math.hypot(sx - s0x, sy - s0y) <= SNAP_RADIUS_PX) {
+          inverse.closeSplineLoop();
+          snapCue = null;
+          studio.showNotice('Closed target loop (coincident snap)', 'info', 2000);
+          return;
+        }
+      }
+
       const ctrlIdx = hitTestSplineControlPoint(
         sx,
         sy,
-        inverse.target?.controlPoints,
+        ctrl,
         camera,
         width,
         height,
       );
       if (ctrlIdx !== null) {
+        inverse.beginTransaction();
         draggingControlIdx = ctrlIdx;
+        pendingMergeTargetIdx = null;
         canvasEl.setPointerCapture(e.pointerId);
         return;
       }
 
       if (inverse.targetTool === 'spline') {
         inverse.addSplineControlPoint([wx, wy]);
+        inverse.beginTransaction();
         const newIdx = (inverse.target?.controlPoints?.length ?? 1) - 1;
         draggingControlIdx = newIdx;
+        pendingMergeTargetIdx = null;
         canvasEl.setPointerCapture(e.pointerId);
         return;
       }
 
-      // 5. Move target tool
+      // 5. Move target tool (anchor to frozen camera snapshot so camera never feeds back into drag)
       if (inverse.targetTool === 'select' && inverse.target) {
+        inverse.beginTransaction();
         movingTarget = true;
-        moveTargetLastWorld = [wx, wy];
+        moveTargetCamera = { ...camera };
+        moveTargetLastWorld = [rawWx, rawWy];
         canvasEl.setPointerCapture(e.pointerId);
         return;
       }
@@ -536,19 +636,41 @@
     }
 
     if (studio.mode === 'inverse') {
-      const [wx, wy] = screenToWorld(camera, sx, sy, width, height);
+      const [rawWx, rawWy] = screenToWorld(camera, sx, sy, width, height);
+      const snapToGrid = (x: number, y: number): Vec2 => {
+        if (!studio.gridSnap) return [x, y];
+        const p = studio.gridPitchMm;
+        return [Math.round(x / p) * p, Math.round(y / p) * p];
+      };
+      const [wx, wy] = snapToGrid(rawWx, rawWy);
 
-      if (draggingBoxHandle && inverse.constraints.boundingBox) {
-        const bb = { ...inverse.constraints.boundingBox };
-        if (draggingBoxHandle === 'nw' || draggingBoxHandle === 'sw') bb.minX = wx;
-        if (draggingBoxHandle === 'ne' || draggingBoxHandle === 'se') bb.maxX = wx;
-        if (draggingBoxHandle === 'nw' || draggingBoxHandle === 'ne') bb.maxY = wy;
-        if (draggingBoxHandle === 'sw' || draggingBoxHandle === 'se') bb.minY = wy;
-        const minX = Math.min(bb.minX, bb.maxX);
-        const maxX = Math.max(bb.minX, bb.maxX);
-        const minY = Math.min(bb.minY, bb.maxY);
-        const maxY = Math.max(bb.minY, bb.maxY);
-        inverse.setBoundingBox({ minX, maxX, minY, maxY, width: maxX - minX, height: maxY - minY });
+      if (draggingBoxHandle && boxAnchorCorner) {
+        const [ax, ay] = boxAnchorCorner;
+        let minX = Math.min(ax, wx);
+        let maxX = Math.max(ax, wx);
+        let minY = Math.min(ay, wy);
+        let maxY = Math.max(ay, wy);
+        if (maxX - minX < 2) {
+          if (wx >= ax) maxX = minX + 2;
+          else minX = maxX - 2;
+        }
+        if (maxY - minY < 2) {
+          if (wy >= ay) maxY = minY + 2;
+          else minY = maxY - 2;
+        }
+        const nextBox: Bounds2D = {
+          minX,
+          maxX,
+          minY,
+          maxY,
+          width: maxX - minX,
+          height: maxY - minY,
+        };
+        if (draggingBoxHandle.target === 'boundingBox') {
+          inverse.setBoundingBox(nextBox);
+        } else {
+          inverse.setPivotConstraint(draggingBoxHandle.target, { kind: 'region', box: nextBox });
+        }
         return;
       }
 
@@ -557,7 +679,14 @@
         const maxX = Math.max(drawingBoxAnchor[0], wx);
         const minY = Math.min(drawingBoxAnchor[1], wy);
         const maxY = Math.max(drawingBoxAnchor[1], wy);
-        inverse.setBoundingBox({ minX, maxX, minY, maxY, width: maxX - minX, height: maxY - minY });
+        inverse.setBoundingBox({
+          minX,
+          maxX: Math.max(maxX, minX + 2),
+          minY,
+          maxY: Math.max(maxY, minY + 2),
+          width: Math.max(2, maxX - minX),
+          height: Math.max(2, maxY - minY),
+        });
         return;
       }
 
@@ -568,7 +697,14 @@
         const maxY = Math.max(drawingPivotAnchor[1], wy);
         inverse.setPivotConstraint(drawingPivotId, {
           kind: 'region',
-          box: { minX, maxX, minY, maxY, width: maxX - minX, height: maxY - minY },
+          box: {
+            minX,
+            maxX: Math.max(maxX, minX + 2),
+            minY,
+            maxY: Math.max(maxY, minY + 2),
+            width: Math.max(2, maxX - minX),
+            height: Math.max(2, maxY - minY),
+          },
         });
         return;
       }
@@ -579,34 +715,102 @@
       }
 
       if (drawingFreehand) {
-        const prev = inverse.freehandDraft[inverse.freehandDraft.length - 1];
-        if (!prev || Math.hypot(wx - prev[0], wy - prev[1]) > 1.2 / Math.max(camera.zoom, 0.5)) {
-          inverse.freehandDraft = [...inverse.freehandDraft, [wx, wy]];
+        const draft = inverse.freehandDraft;
+        const prev = draft[draft.length - 1];
+        if (!prev || Math.hypot(rawWx - prev[0], rawWy - prev[1]) > 1.2 / Math.max(camera.zoom, 0.5)) {
+          inverse.freehandDraft = [...draft, [rawWx, rawWy]];
+        }
+        // Check coincident snap to close the freehand loop
+        freehandSnapClosed = false;
+        snapCue = null;
+        if (inverse.freehandDraft.length >= 8) {
+          let closeTarget: Vec2 | null = inverse.freehandDraft[0] ?? null;
+          if (freehandConnectMode && inverse.target?.controlPoints && inverse.target.controlPoints.length >= 2) {
+            const ctrl = inverse.target.controlPoints;
+            closeTarget = freehandConnectMode === 'end' ? ctrl[0]! : ctrl[ctrl.length - 1]!;
+          }
+          if (closeTarget) {
+            const [csx, csy] = worldToScreen(camera, closeTarget[0], closeTarget[1], width, height);
+            if (Math.hypot(sx - csx, sy - csy) <= SNAP_RADIUS_PX) {
+              freehandSnapClosed = true;
+              snapCue = { point: closeTarget, label: 'Close loop' };
+            }
+          }
         }
         return;
       }
 
       if (draggingControlIdx !== null) {
-        inverse.moveSplineControlPoint(draggingControlIdx, [wx, wy]);
+        const ctrl = inverse.target?.controlPoints;
+        const mergeIdx =
+          ctrl && ctrl.length >= 3
+            ? hitTestSplineControlPoint(sx, sy, ctrl, camera, width, height, SNAP_RADIUS_PX, draggingControlIdx)
+            : null;
+        if (mergeIdx !== null && ctrl) {
+          const targetPt = ctrl[mergeIdx]!;
+          pendingMergeTargetIdx = mergeIdx;
+          const isEndpointClose =
+            !inverse.target?.closed &&
+            ((draggingControlIdx === 0 && mergeIdx === ctrl.length - 1) ||
+              (draggingControlIdx === ctrl.length - 1 && mergeIdx === 0));
+          snapCue = { point: targetPt, label: isEndpointClose ? 'Close loop' : 'Merge' };
+          inverse.moveSplineControlPoint(draggingControlIdx, targetPt);
+        } else {
+          pendingMergeTargetIdx = null;
+          snapCue = null;
+          inverse.moveSplineControlPoint(draggingControlIdx, [wx, wy]);
+        }
         return;
       }
 
       if (movingTarget) {
-        const dx = wx - moveTargetLastWorld[0];
-        const dy = wy - moveTargetLastWorld[1];
-        moveTargetLastWorld = [wx, wy];
+        const [curWx, curWy] = screenToWorld(moveTargetCamera, sx, sy, width, height);
+        const dx = curWx - moveTargetLastWorld[0];
+        const dy = curWy - moveTargetLastWorld[1];
+        moveTargetLastWorld = [curWx, curWy];
         inverse.translateTarget(dx, dy);
         return;
       }
 
-      hoveredControlIdx = hitTestSplineControlPoint(
+      // Hover hit-testing: box handles -> spline control points -> coincident snap cues
+      hoveredBoxHandle = hitTestAnyBoxHandle(
         sx,
         sy,
-        inverse.target?.controlPoints,
+        inverse.constraints.boundingBox,
+        inverse.constraints.pivotConstraints,
         camera,
         width,
         height,
       );
+      hoveredControlIdx = hoveredBoxHandle
+        ? null
+        : hitTestSplineControlPoint(sx, sy, inverse.target?.controlPoints, camera, width, height);
+
+      // Show CAD coincident snap cue when hovering over open path endpoints
+      snapCue = null;
+      const ctrl = inverse.target?.controlPoints;
+      if (!hoveredBoxHandle && ctrl && ctrl.length >= 2 && !inverse.target?.closed) {
+        if (inverse.targetTool === 'spline' && ctrl.length >= 3) {
+          const [s0x, s0y] = worldToScreen(camera, ctrl[0]![0], ctrl[0]![1], width, height);
+          if (Math.hypot(sx - s0x, sy - s0y) <= SNAP_RADIUS_PX) {
+            snapCue = { point: ctrl[0]!, label: 'Close loop' };
+          }
+        } else if (inverse.targetTool === 'freehand') {
+          const [s0x, s0y] = worldToScreen(camera, ctrl[0]![0], ctrl[0]![1], width, height);
+          const [sLx, sLy] = worldToScreen(
+            camera,
+            ctrl[ctrl.length - 1]![0],
+            ctrl[ctrl.length - 1]![1],
+            width,
+            height,
+          );
+          if (Math.hypot(sx - sLx, sy - sLy) <= SNAP_RADIUS_PX) {
+            snapCue = { point: ctrl[ctrl.length - 1]!, label: 'Connect' };
+          } else if (Math.hypot(sx - s0x, sy - s0y) <= SNAP_RADIUS_PX) {
+            snapCue = { point: ctrl[0]!, label: 'Connect' };
+          }
+        }
+      }
       return;
     }
 
@@ -635,28 +839,60 @@
       studio.commitTransaction();
     }
     if (draggingControlIdx !== null) {
+      const dragIdx = draggingControlIdx;
+      const mergeIdx = pendingMergeTargetIdx;
       draggingControlIdx = null;
+      pendingMergeTargetIdx = null;
+      snapCue = null;
+      if (mergeIdx !== null) {
+        const res = inverse.mergeSplineControlPoints(dragIdx, mergeIdx);
+        if (res === 'closed') {
+          studio.showNotice('Closed target loop (coincident mate)', 'info', 2000);
+        } else if (res === 'merged') {
+          studio.showNotice('Merged control points (coincident mate)', 'info', 2000);
+        }
+      }
+      inverse.commitTransaction();
     }
     if (draggingPrecisionIdx !== null) {
       draggingPrecisionIdx = null;
+      inverse.commitTransaction();
     }
     if (drawingFreehand) {
       drawingFreehand = false;
-      inverse.commitFreehandStroke(inverse.freehandDraft);
+      const connectTo = freehandConnectMode ?? undefined;
+      const forceClosed = freehandSnapClosed ? true : undefined;
+      freehandConnectMode = null;
+      freehandSnapClosed = false;
+      snapCue = null;
+      inverse.commitFreehandStroke(inverse.freehandDraft, {
+        ...(forceClosed !== undefined ? { forceClosed } : {}),
+        ...(connectTo ? { connectTo } : {}),
+      });
+      if (forceClosed) {
+        studio.showNotice('Closed freehand loop (coincident snap)', 'info', 2000);
+      } else if (connectTo) {
+        studio.showNotice('Connected stroke to existing path', 'info', 2000);
+      }
     }
     if (movingTarget) {
       movingTarget = false;
+      inverse.commitTransaction();
     }
     if (draggingBoxHandle) {
       draggingBoxHandle = null;
+      boxAnchorCorner = null;
+      inverse.commitTransaction();
     }
     if (drawingBoxAnchor) {
       drawingBoxAnchor = null;
+      inverse.commitTransaction();
       inverse.targetTool = 'spline';
     }
     if (drawingPivotId) {
       drawingPivotId = null;
       drawingPivotAnchor = null;
+      inverse.commitTransaction();
       inverse.targetTool = 'spline';
     }
     if (panning) {
@@ -671,6 +907,10 @@
     if (!draggingJoint && !panning) {
       hover = null;
       hoveredControlIdx = null;
+      hoveredBoxHandle = null;
+      if (!drawingFreehand && draggingControlIdx === null) {
+        snapCue = null;
+      }
     }
   }
 
@@ -696,10 +936,21 @@
     studio.mode === 'forward' ? formatHoverReadout(hover, studio.unit) : null,
   );
   const cursorStyle = $derived.by(() => {
+    const activeBox = draggingBoxHandle ?? hoveredBoxHandle;
+    if (activeBox) {
+      return activeBox.handle === 'nw' || activeBox.handle === 'se' ? 'nwse-resize' : 'nesw-resize';
+    }
     if (draggingJoint || panning || movingTarget || draggingControlIdx !== null) return 'grabbing';
     if (studio.mode === 'inverse') {
       if (hoveredControlIdx !== null) return 'grab';
-      if (inverse.targetTool === 'freehand' || inverse.targetTool === 'box' || inverse.targetTool === 'spline') {
+      if (
+        inverse.targetTool === 'freehand' ||
+        inverse.targetTool === 'box' ||
+        inverse.targetTool === 'spline' ||
+        inverse.targetTool === 'precision' ||
+        inverse.targetTool === 'timing' ||
+        inverse.targetTool.startsWith('pivot-')
+      ) {
         return 'crosshair';
       }
       if (inverse.targetTool === 'select') return 'move';
@@ -729,6 +980,28 @@
       jointAnnouncement = `Joint ${id} at ${nextPos[0].toFixed(1)}, ${nextPos[1].toFixed(1)} mm`;
     }
   }
+
+  const activeToolHint = $derived.by(() => {
+    if (studio.mode !== 'inverse') return null;
+    switch (inverse.targetTool) {
+      case 'spline':
+        return 'Click to add points · Drag onto another point to snap/close · Right-click to delete';
+      case 'freehand':
+        return 'Sketch a curve · Start/end near an open point to connect or close';
+      case 'select':
+        return 'Drag target path to reposition · Drag box corners to resize';
+      case 'timing':
+        return 'Click along the target path to pin a crank angle';
+      case 'precision':
+        return 'Click to place ordered precision points · Drag to adjust · Right-click to remove';
+      case 'box':
+        return 'Click and drag to draw the mechanism bounding box · Drag corners to resize';
+      case 'pivot-O2':
+      case 'pivot-O4':
+      case 'pivot-O6':
+        return `Click and drag to draw ${inverse.targetTool.slice(6)} pivot region · Drag corners to resize`;
+    }
+  });
 </script>
 
 <main id="main-workspace" class="canvas-area" aria-label="Linkage workspace" bind:this={containerEl}>
@@ -746,7 +1019,7 @@
     aria-label="Interactive planar linkage canvas"
   ></canvas>
 
-  <!-- Floating HUD toolbar -->
+  <!-- Floating HUD toolbar (View & Grid) -->
   <div class="canvas-hud-top">
     <div class="hud-group">
       <button
@@ -795,6 +1068,145 @@
       </div>
     {/if}
   </div>
+
+  <!-- Dedicated floating Canvas Tools bar (separate from Fit/+/-/Grid Snap bar) -->
+  {#if studio.mode === 'inverse'}
+    <div class="canvas-tools-dock" role="toolbar" aria-label="Canvas drawing tools" id="canvas-tools-bar">
+      <button
+        type="button"
+        id="tool-spline"
+        class="tool-btn"
+        class:btn-active={inverse.targetTool === 'spline'}
+        aria-pressed={inverse.targetTool === 'spline'}
+        onclick={() => (inverse.targetTool = 'spline')}
+        title="Spline: click to add points, drag to move or snap-close, right-click to delete"
+      >
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M2.5 12.5C4.5 5 11.5 11 13.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          <circle cx="2.5" cy="12.5" r="2" fill="currentColor" />
+          <circle cx="8" cy="8" r="2" fill="var(--bg-surface)" stroke="currentColor" stroke-width="1.5" />
+          <circle cx="13.5" cy="3.5" r="2" fill="currentColor" />
+        </svg>
+        <span>Spline</span>
+      </button>
+      <button
+        type="button"
+        id="tool-freehand"
+        class="tool-btn"
+        class:btn-active={inverse.targetTool === 'freehand'}
+        aria-pressed={inverse.targetTool === 'freehand'}
+        onclick={() => (inverse.targetTool = 'freehand')}
+        title="Freehand: sketch a curve (auto-connects near open endpoints)"
+      >
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M11.5 2.5l2 2L5.5 12.5l-3 .75.75-3 8.25-7.75z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+        </svg>
+        <span>Freehand</span>
+      </button>
+      <button
+        type="button"
+        id="tool-select"
+        class="tool-btn"
+        class:btn-active={inverse.targetTool === 'select'}
+        aria-pressed={inverse.targetTool === 'select'}
+        onclick={() => (inverse.targetTool = 'select')}
+        title="Move: drag target path to reposition"
+      >
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M8 1.5v13M1.5 8h13M8 1.5L6 3.5M8 1.5l2 2M8 14.5l-2-2M8 14.5l2-2M1.5 8l2-2M1.5 8l2 2M14.5 8l-2-2M14.5 8l-2 2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span>Move</span>
+      </button>
+      <button
+        type="button"
+        id="tool-timing"
+        class="tool-btn"
+        class:btn-active={inverse.targetTool === 'timing'}
+        aria-pressed={inverse.targetTool === 'timing'}
+        onclick={() => (inverse.targetTool = 'timing')}
+        title="Timing: click along target path to pin a crank angle"
+      >
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <circle cx="8" cy="8.5" r="5.5" stroke="currentColor" stroke-width="1.4" />
+          <path d="M8 5.5v3l2.2 1.4M6.5 1.5h3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+        </svg>
+        <span>Timing</span>
+      </button>
+      <button
+        type="button"
+        id="tool-precision"
+        class="tool-btn"
+        class:btn-active={inverse.targetTool === 'precision'}
+        aria-pressed={inverse.targetTool === 'precision'}
+        onclick={() => (inverse.targetTool = 'precision')}
+        title="Precision: place ordered precision points; drag to adjust"
+      >
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M8 2.5L13.5 8 8 13.5 2.5 8 8 2.5z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+          <circle cx="8" cy="8" r="1.5" fill="currentColor" />
+        </svg>
+        <span>Precision</span>
+      </button>
+      <button
+        type="button"
+        id="tool-box"
+        class="tool-btn"
+        class:btn-active={inverse.targetTool === 'box'}
+        aria-pressed={inverse.targetTool === 'box'}
+        onclick={() => {
+          if (inverse.targetTool === 'box') {
+            inverse.targetTool = 'spline';
+          } else {
+            if (!inverse.constraints.boundingBox) inverse.enableDefaultBoundingBox();
+            inverse.targetTool = 'box';
+          }
+        }}
+        title="Bounding Box: draw or resize the mechanism constraint box"
+      >
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <rect x="3" y="3" width="10" height="10" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.5 2" />
+          <rect x="1.5" y="1.5" width="3" height="3" fill="currentColor" />
+          <rect x="11.5" y="1.5" width="3" height="3" fill="currentColor" />
+          <rect x="1.5" y="11.5" width="3" height="3" fill="currentColor" />
+          <rect x="11.5" y="11.5" width="3" height="3" fill="currentColor" />
+        </svg>
+        <span>Box</span>
+      </button>
+
+      <div class="tool-divider" aria-hidden="true"></div>
+
+      <div class="tool-undo-row">
+        <button
+          type="button"
+          id="canvas-btn-undo"
+          class="tool-btn-sm"
+          disabled={!inverse.canUndo}
+          onclick={() => inverse.undo()}
+          title="Undo path edit (Ctrl+Z)"
+          aria-label="Undo path edit"
+        >
+          ↶
+        </button>
+        <button
+          type="button"
+          id="canvas-btn-redo"
+          class="tool-btn-sm"
+          disabled={!inverse.canRedo}
+          onclick={() => inverse.redo()}
+          title="Redo path edit (Ctrl+Shift+Z)"
+          aria-label="Redo path edit"
+        >
+          ↷
+        </button>
+      </div>
+    </div>
+
+    {#if activeToolHint}
+      <div class="tool-hint-pill" id="canvas-tool-hint">
+        {activeToolHint}
+      </div>
+    {/if}
+  {/if}
 
   <!-- Keyboard-focusable joint controls for screen readers & keyboard-only users -->
   <div class="sr-joints" role="group" aria-label="Keyboard-movable joints (use arrow keys to nudge)">
@@ -866,6 +1278,95 @@
     background: var(--accent-soft);
     color: var(--accent);
     border-color: transparent;
+  }
+
+  /* Dedicated vertical floating Canvas Tools dock */
+  .canvas-tools-dock {
+    position: absolute;
+    top: 76px;
+    left: 32px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    background: var(--bg-surface);
+    padding: 4px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-md);
+    z-index: 4;
+  }
+
+  .tool-btn {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 9px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    border: 1px solid transparent;
+    background: transparent;
+    border-radius: var(--radius-sm);
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  .tool-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .tool-btn.btn-active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-color: var(--accent);
+    font-weight: 600;
+  }
+
+  .tool-divider {
+    height: 1px;
+    background: var(--border);
+    margin: 3px 2px;
+  }
+
+  .tool-undo-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 2px;
+  }
+
+  .tool-btn-sm {
+    height: 26px;
+    padding: 0;
+    font-size: 13px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    border-radius: var(--radius-sm);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .tool-btn-sm:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .tool-hint-pill {
+    position: absolute;
+    bottom: 12px;
+    left: 32px;
+    pointer-events: none;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 4px 10px;
+    font-size: 11px;
+    color: var(--text-secondary);
+    box-shadow: var(--shadow-sm);
+    opacity: 0.94;
   }
 
   .hover-pill {

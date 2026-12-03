@@ -577,14 +577,20 @@ export interface AssemblyModeInfo {
   detJSign: 1 | -1 | 0;
 }
 
+export type MechanismSpeedTier = 'fast' | 'medium' | 'slow';
+
 export interface MechanismCatalogueEntry {
   type: MechanismType;
   name: string;
   shortName: string;
   category: '4-bar' | 'watt' | 'stephenson' | 'slider' | 'actuator' | 'custom';
   solveClass: SolveClass;
+  speedTier: MechanismSpeedTier;
   inputKind: InputKind;
   description: string;
+  bestFor: string[];
+  limitations: string[];
+  synthesisSupported: boolean;
   namingNote?: string;
   defaultPresetId?: string;
 }

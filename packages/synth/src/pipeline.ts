@@ -16,6 +16,7 @@ import {
   deriveSearchBoundsForMechanism,
   dimForMechanismType,
   mechanismToVector,
+  vectorToMechanism,
 } from './constraints.js';
 import { copyFitness, createEmptyFitness, MechanismEvaluator } from './fitness.js';
 import {
@@ -24,9 +25,12 @@ import {
 } from './hybridExact.js';
 import { JDEIsland } from './jde.js';
 import { polishMechanismLM } from './lm.js';
+import { SeededRNG } from './prng.js';
 import { finalizeCandidate, rankAndDedupeRaw, type RawCandidate } from './rank.js';
 import {
   estimateSynthesisDurationMs,
+  isIterativeMechanismType,
+  type SearchBounds,
   type SynthesisCandidate,
   type SynthesisConstraints,
   type SynthesisOptions,
@@ -216,9 +220,10 @@ export function runMechanismSynthesis(
     rawPool.push({ vector: new Float64Array(seed.vector), branches: [...seed.branches], fitness: f });
   }
 
-  const prePolish = rankAndDedupeRaw(rawPool, resampled.diagonal, 10, 0.02);
+  const polishCount = isIterativeMechanismType(mechanismType) ? 3 : 10;
+  const prePolish = rankAndDedupeRaw(rawPool, resampled.diagonal, polishCount, 0.02);
 
-  // Stage 3: LM local refinement on top 10 distinct candidates
+  // Stage 3: LM local refinement on top distinct candidates
   onProgress?.({
     stage: 'polish',
     progress: 0.9,
@@ -285,9 +290,84 @@ function collectRawFromIsland(
   return rankAndDedupeRaw(list, scaleRef, maxCount, 0.02);
 }
 
+export interface RefineCurrentOptions {
+  effort?: SynthesisOptions['effort'];
+  timeBudgetMs?: number;
+  seed?: number;
+  onProgress?: (progress: SynthesisProgress) => void;
+  shouldCancel?: () => boolean;
+}
+
+export interface RefineCurrentResult {
+  candidate: SynthesisCandidate;
+  candidates: SynthesisCandidate[];
+  startingRmsMm: number | null;
+  evaluations: number;
+  elapsedMs: number;
+  cancelled: boolean;
+}
+
 /**
- * IR-4: "Refine current" — runs only Stage 3 Levenberg-Marquardt starting from
- * any mechanism (4-bar, Watt II, or Stephenson III) currently open in Forward mode.
+ * Build a multi-scale neighborhood of seed vectors centered on `startVec` for seeded refinement.
+ */
+export function buildRefinementSeeds(
+  startVec: Float64Array,
+  startBranches: readonly (-1 | 1)[],
+  bounds: SearchBounds,
+  evaluator: MechanismEvaluator,
+  count: number,
+  seed: number,
+  scaleRef: number,
+): AtlasSeed[] {
+  const rng = new SeededRNG(seed);
+  const dim = evaluator.dim;
+  const seeds: AtlasSeed[] = [];
+
+  // Seed 0: exact starting mechanism
+  const fit0 = createEmptyFitness();
+  const vec0 = new Float64Array(startVec);
+  const br0 = [...startBranches];
+  evaluator.evaluate(vec0, br0, fit0);
+  seeds.push({
+    mechanism: vectorToMechanism(evaluator.mechanismType, vec0, br0, 0),
+    vector: vec0,
+    branches: br0,
+    fitness: fit0,
+  });
+
+  const tiers = [0.015, 0.04, 0.1, 0.22, 0.35];
+  for (let i = 1; i < count; i++) {
+    const frac = tiers[(i - 1) % tiers.length]!;
+    const v = new Float64Array(dim);
+    for (let d = 0; d < dim; d++) {
+      const lo = bounds.min[d]!;
+      const hi = bounds.max[d]!;
+      if (hi - lo < 1e-9) {
+        v[d] = lo;
+        continue;
+      }
+      // Approximate standard normal via Box-Muller / sum of uniforms
+      const g = (rng.next() + rng.next() + rng.next() - 1.5) * 1.15;
+      const span = Math.min(hi - lo, Math.max(Math.abs(startVec[d]!) * 0.8, scaleRef * 0.5, 10));
+      v[d] = Math.max(lo, Math.min(hi, startVec[d]! + g * span * frac));
+    }
+    const br = [...startBranches];
+    const fit = createEmptyFitness();
+    evaluator.evaluate(v, br, fit);
+    seeds.push({
+      mechanism: vectorToMechanism(evaluator.mechanismType, v, br, 0),
+      vector: v,
+      branches: br,
+      fitness: fit,
+    });
+  }
+  return seeds;
+}
+
+/**
+ * IR-4: "Refine current" — runs a seeded neighborhood jDE search starting from the open
+ * mechanism followed by Stage 3 Levenberg-Marquardt polish, always preserving the
+ * polished starting design so refinement never degrades the open mechanism.
  */
 export function refineCurrentMechanism(
   currentMech: MechanismConfig,
@@ -296,7 +376,8 @@ export function refineCurrentMechanism(
   loads?: SynthesisOptions['loads'],
   rpm?: number,
   physical?: SynthesisOptions['physical'],
-): { candidate: SynthesisCandidate; evaluations: number; elapsedMs: number } {
+  refineOptions: RefineCurrentOptions = {},
+): RefineCurrentResult {
   const startTime = performance.now();
   const resampled = preprocessTargetForSynthesis(target);
   const bounds = deriveSearchBoundsForMechanism(currentMech.type, resampled, constraints);
@@ -313,6 +394,7 @@ export function refineCurrentMechanism(
   );
 
   const startVec = mechanismToVector(currentMech);
+  const startBranches = branchesOfMechanism(currentMech);
   const dim = evaluator.dim;
   for (let d = 0; d < dim; d++) {
     // Do not relax locked dimensions (fixed pivots)
@@ -325,28 +407,135 @@ export function refineCurrentMechanism(
     }
   }
 
-  const polished = polishMechanismLM(
+  const budgetMs =
+    refineOptions.timeBudgetMs ??
+    Math.max(1200, Math.round(estimateSynthesisDurationMs([currentMech.type], refineOptions.effort ?? 'quick') * 0.75));
+  const searchBudgetMs = Math.max(400, budgetMs * 0.82);
+  const popSize = Math.max(50, 8 * dim);
+  const seedCount = Math.floor(popSize * 0.65);
+
+  const seeds = buildRefinementSeeds(
     startVec,
-    branchesOfMechanism(currentMech),
+    startBranches,
     bounds,
     evaluator,
-    { maxIterations: 45 },
+    seedCount,
+    refineOptions.seed ?? 2026,
+    resampled.diagonal,
+  );
+  const startingRmsMm = Number.isFinite(seeds[0]!.fitness.rmsMm) ? seeds[0]!.fitness.rmsMm : null;
+
+  const island = new JDEIsland(
+    {
+      mechanismType: currentMech.type,
+      popSize,
+      seed: (refineOptions.seed ?? 2026) + 17,
+      bounds,
+      fullRotation: constraints.fullRotation,
+    },
+    evaluator,
+    seeds,
   );
 
-  const candidate = finalizeCandidate(
-    polished,
-    0,
-    resampled,
-    target.placement,
-    constraints,
-    evaluator,
-    true,
+  let cancelled = false;
+  let lastReportTime = startTime;
+  const onProgress = refineOptions.onProgress;
+  const shouldCancel = refineOptions.shouldCancel;
+
+  while (true) {
+    if (shouldCancel?.()) {
+      cancelled = true;
+      break;
+    }
+    const elapsed = performance.now() - startTime;
+    if (elapsed >= searchBudgetMs) break;
+
+    island.stepGeneration(evaluator);
+
+    const best = island.pop[island.bestIndex]!;
+    if (
+      best.fitness.feasible &&
+      best.fitness.rmsMm < resampled.diagonal * 0.0005 &&
+      island.generation >= 20
+    ) {
+      break;
+    }
+
+    const now = performance.now();
+    if (onProgress && now - lastReportTime >= 150) {
+      lastReportTime = now;
+      const topRaw = collectRawFromIsland(island, resampled.diagonal, 4);
+      const previewCands = topRaw.map((r, idx) =>
+        finalizeCandidate(r, idx, resampled, target.placement, constraints, evaluator, false),
+      );
+      onProgress({
+        stage: 'search',
+        stageDetail: 'Refining around current design…',
+        progress: Math.min(0.85, (now - startTime) / Math.max(1, budgetMs)),
+        elapsedMs: now - startTime,
+        evaluations: evaluator.evaluations,
+        bestRmsMm: best.fitness.feasible ? best.fitness.rmsMm : null,
+        bestFeasible: best.fitness.feasible,
+        candidates: previewCands,
+      });
+    }
+  }
+
+  onProgress?.({
+    stage: 'polish',
+    stageDetail: 'LM local polish on refined designs…',
+    progress: 0.9,
+    elapsedMs: performance.now() - startTime,
+    evaluations: evaluator.evaluations,
+    bestRmsMm: island.pop[island.bestIndex]?.fitness.feasible
+      ? island.pop[island.bestIndex]!.fitness.rmsMm
+      : null,
+    bestFeasible: island.pop[island.bestIndex]?.fitness.feasible ?? false,
+    candidates: [],
+  });
+
+  // Always include the starting design alongside the top distinct jDE individuals for LM polish
+  const rawPool: RawCandidate[] = [
+    { vector: new Float64Array(startVec), branches: [...startBranches], fitness: seeds[0]!.fitness },
+  ];
+  for (const ind of island.pop) {
+    const f = createEmptyFitness();
+    copyFitness(ind.fitness, f);
+    rawPool.push({ vector: new Float64Array(ind.x), branches: [...ind.branches], fitness: f });
+  }
+  const prePolish = rankAndDedupeRaw(rawPool, resampled.diagonal, 6, 0.015);
+  const polishedRaw: RawCandidate[] = [];
+  for (const cand of prePolish) {
+    polishedRaw.push(
+      polishMechanismLM(cand.vector, cand.branches, bounds, evaluator, {
+        maxIterations: cancelled ? 12 : 35,
+      }),
+    );
+  }
+
+  const finalRaw = rankAndDedupeRaw(polishedRaw, resampled.diagonal, 6, 0.015);
+  const candidates = finalRaw.map((raw, idx) =>
+    finalizeCandidate(raw, idx, resampled, target.placement, constraints, evaluator, true),
   );
+
+  const elapsedMs = performance.now() - startTime;
+  onProgress?.({
+    stage: 'done',
+    progress: 1,
+    elapsedMs,
+    evaluations: evaluator.evaluations,
+    bestRmsMm: candidates[0]?.feasible ? candidates[0].rmsMm : null,
+    bestFeasible: candidates[0]?.feasible ?? false,
+    candidates,
+  });
 
   return {
-    candidate,
+    candidate: candidates[0]!,
+    candidates,
+    startingRmsMm,
     evaluations: evaluator.evaluations,
-    elapsedMs: performance.now() - startTime,
+    elapsedMs,
+    cancelled,
   };
 }
 
@@ -357,7 +546,7 @@ export function refineFourBarCurrent(
   currentParams: FourBarParams,
   target: TargetPath,
   constraints: SynthesisConstraints,
-): { candidate: SynthesisCandidate; evaluations: number; elapsedMs: number } {
+): RefineCurrentResult {
   return refineCurrentMechanism(
     { type: 'fourbar', params: currentParams },
     target,

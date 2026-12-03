@@ -69,17 +69,40 @@
               >
                 <div class="cat-card-head">
                   <span class="cat-name">{entry.name}</span>
-                  <span
-                    class="solve-pill"
-                    class:iterative={entry.solveClass === 'iterative'}
-                  >
-                    {entry.solveClass}
-                  </span>
+                  <div class="cat-pills">
+                    <span class="speed-pill speed-{entry.speedTier}">
+                      {entry.speedTier === 'fast' ? 'Fast' : entry.speedTier === 'medium' ? 'Med' : 'Slow ~5×'}
+                    </span>
+                    <span
+                      class="solve-pill"
+                      class:iterative={entry.solveClass === 'iterative'}
+                    >
+                      {entry.solveClass}
+                    </span>
+                  </div>
                 </div>
                 <div class="cat-schematic">
                   <MechanismSchematic type={entry.type} />
                 </div>
                 <p class="cat-desc">{entry.description}</p>
+                <div class="cat-guidance">
+                  <div class="guide-row">
+                    <span class="guide-label good">Good at</span>
+                    <ul>
+                      {#each entry.bestFor as b (b)}
+                        <li>{b}</li>
+                      {/each}
+                    </ul>
+                  </div>
+                  <div class="guide-row">
+                    <span class="guide-label limit">Limits</span>
+                    <ul>
+                      {#each entry.limitations as l (l)}
+                        <li>{l}</li>
+                      {/each}
+                    </ul>
+                  </div>
+                </div>
               </button>
             {/each}
           </div>
@@ -102,9 +125,9 @@
   }
 
   .modal-sheet {
-    width: min(980px, 95vw);
+    width: min(1040px, 95vw);
     max-height: 88vh;
-    background: var(--bg-surface);
+    background: var(--bg-panel);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg, 12px);
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
@@ -118,6 +141,7 @@
     justify-content: space-between;
     align-items: flex-start;
     padding: 14px 18px;
+    background: var(--bg-surface);
     border-bottom: 1px solid var(--border);
   }
 
@@ -153,15 +177,19 @@
 
   .cat-group h3 {
     margin: 0 0 8px;
-    font-size: 12px;
+    font-size: 11.5px;
+    font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.04em;
-    color: var(--text-muted);
+    color: var(--text-secondary);
+    padding: 4px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-section-tint);
   }
 
   .cat-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
     gap: 10px;
   }
 
@@ -176,6 +204,7 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+    box-shadow: var(--shadow-sm);
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
   }
 
@@ -197,6 +226,36 @@
     font-weight: 700;
   }
 
+  .cat-pills {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .speed-pill {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  .speed-pill.speed-fast {
+    background: var(--success-soft);
+    color: var(--success);
+  }
+
+  .speed-pill.speed-medium {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .speed-pill.speed-slow {
+    background: var(--warning-soft);
+    color: var(--warning);
+  }
+
   .solve-pill {
     font-size: 10px;
     font-weight: 600;
@@ -208,8 +267,8 @@
   }
 
   .solve-pill.iterative {
-    background: rgba(180, 83, 9, 0.16);
-    color: #b45309;
+    background: var(--warning-soft);
+    color: var(--warning);
   }
 
   .cat-schematic {
@@ -221,5 +280,43 @@
     font-size: 11px;
     color: var(--text-secondary);
     line-height: 1.35;
+  }
+
+  .cat-guidance {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin-top: 2px;
+    padding: 7px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface-subtle);
+    border: 1px solid var(--border);
+    font-size: 10.5px;
+    line-height: 1.35;
+  }
+
+  .guide-row ul {
+    margin: 2px 0 0 14px;
+    padding: 0;
+    color: var(--text-secondary);
+  }
+
+  .guide-row li {
+    margin-bottom: 1.5px;
+  }
+
+  .guide-label {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+
+  .guide-label.good {
+    color: var(--success);
+  }
+
+  .guide-label.limit {
+    color: var(--warning);
   }
 </style>
