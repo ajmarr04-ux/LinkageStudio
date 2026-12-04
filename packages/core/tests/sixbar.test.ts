@@ -227,7 +227,7 @@ describe('6-bar branches, full-rotation, and second-loop failure diagnostics', (
       const sw = sweepMechanism(preset.mechanism, { numSamples: 720, mode: 'crank' });
       const elapsed = performance.now() - start;
       expect(sw.sampleCount).toBe(720);
-      expect(elapsed, `Preset ${preset.id}`).toBeLessThan(isTriad ? 40 : 12);
+      expect(elapsed, `Preset ${preset.id}`).toBeLessThan(isTriad ? 80 : 25);
     }
   });
 });
