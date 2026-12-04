@@ -145,13 +145,19 @@
         <span class="badge badge-danger" id="crank-unassembled-badge">
           {studio.pose.failedDyad === 1 ? 'Loop 2 unassembled' : 'Loop 1 unassembled'}
         </span>
-      {:else if studio.pose.mu.length === 1}
+      {:else if studio.pose.mu.length === 1 && Number.isFinite(studio.pose.mu[0])}
         <span class="mu-readout mono">
           μ = {radToDeg(studio.pose.mu[0]!).toFixed(1)}°
         </span>
-      {:else if studio.pose.mu.length >= 2}
+      {:else if studio.pose.mu.length >= 2 && (Number.isFinite(studio.pose.mu[0]) || Number.isFinite(studio.pose.mu[1]))}
         <span class="mu-readout mono">
-          μ₁ = {radToDeg(studio.pose.mu[0]!).toFixed(1)}° · μ₂ = {radToDeg(studio.pose.mu[1]!).toFixed(1)}°
+          {#if Number.isFinite(studio.pose.mu[0]) && Number.isFinite(studio.pose.mu[1])}
+            μ₁ = {radToDeg(studio.pose.mu[0]!).toFixed(1)}° · μ₂ = {radToDeg(studio.pose.mu[1]!).toFixed(1)}°
+          {:else if Number.isFinite(studio.pose.mu[0])}
+            μ₁ = {radToDeg(studio.pose.mu[0]!).toFixed(1)}°
+          {:else}
+            μ₂ = {radToDeg(studio.pose.mu[1]!).toFixed(1)}°
+          {/if}
         </span>
       {/if}
     </div>

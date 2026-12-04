@@ -6,13 +6,17 @@
 
   const canRun = $derived(inverse.canRunSynthesis);
   const refineSeedMech = $derived(inverse.activePreviewMechanism ?? studio.mechanism);
-  const refineSeedLabel = $derived.by(() => {
+  const computedRefineSeedLabel = $derived.by(() => {
     const entry = getCatalogueEntry(refineSeedMech.type);
     const name = entry?.shortName ?? refineSeedMech.type;
     return inverse.activePreviewMechanism
       ? `${name} (selected candidate)`
       : `${name} (open Forward design)`;
   });
+  let runningRefineSeedLabel = $state<string | null>(null);
+  const refineSeedLabel = $derived(
+    inverse.running && runningRefineSeedLabel ? runningRefineSeedLabel : computedRefineSeedLabel,
+  );
   const canRefine = $derived(canRun && refineSeedMech.type !== 'custom');
 
   interface MechOption {
@@ -90,9 +94,14 @@
   });
 
   async function handleRefineCurrent() {
-    const res = await inverse.refineCurrentMechanism(refineSeedMech);
-    if (res && inverse.lastRefineSummary) {
-      studio.showNotice(inverse.lastRefineSummary, 'success', 4500);
+    runningRefineSeedLabel = computedRefineSeedLabel;
+    try {
+      const res = await inverse.refineCurrentMechanism(refineSeedMech);
+      if (res && inverse.lastRefineSummary) {
+        studio.showNotice(inverse.lastRefineSummary, 'success', 4500);
+      }
+    } finally {
+      runningRefineSeedLabel = null;
     }
   }
 </script>

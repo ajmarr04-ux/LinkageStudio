@@ -363,6 +363,11 @@ class InverseStore {
 
   readonly canRunSynthesis = $derived.by<boolean>(() => {
     if (this.running || !this.target || this.selectedMechanismTypes.length === 0) return false;
+    const mode = this.target.precisionMode ?? 'tolerance';
+    if (mode === 'exact-path' || mode === 'exact-guidance') {
+      const pCount = this.target.precision?.length ?? 0;
+      return pCount >= 2 && pCount <= 5;
+    }
     return (
       this.target.points.length >= 3 ||
       (this.target.precision !== undefined && this.target.precision.length >= 2)
@@ -1204,7 +1209,7 @@ class InverseStore {
   private cancelRequested = false;
 
   async startSynthesis(): Promise<void> {
-    if (!this.canRunSynthesis || !this.target) return;
+    if (this.running || !this.canRunSynthesis || !this.target) return;
     this.lastError = null;
     this.cancelRequested = false;
     this.running = true;
@@ -1300,13 +1305,14 @@ class InverseStore {
   }
 
   async refineCurrentMechanism(mech: MechanismConfig): Promise<SynthesisCandidate | null> {
-    if (!this.canRunSynthesis || !this.target) return null;
+    if (this.running || !this.canRunSynthesis || !this.target) return null;
     if (mech.type === 'custom') {
       this.lastError = 'Custom Graph mechanisms are not yet supported by Refine Current.';
       return null;
     }
     this.lastError = null;
     this.lastRefineSummary = null;
+    this.cancelRequested = false;
     this.running = true;
     this.stage = 'search';
     this.stageDetail = 'Refining around current design…';

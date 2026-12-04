@@ -40,8 +40,13 @@ function mountHiddenSvg(svgText: string): {
   svg: SVGSVGElement;
   cleanup: () => void;
 } {
+  // Ensure default SVG namespace so <path> elements instantiate as SVGPathElement with getTotalLength()
+  const normalizedSvg = /<svg\b[^>]*\bxmlns\s*=/iu.test(svgText)
+    ? svgText
+    : svgText.replace(/<svg\b/iu, '<svg xmlns="http://www.w3.org/2000/svg"');
+
   const parser = new DOMParser();
-  const doc = parser.parseFromString(svgText, 'image/svg+xml');
+  const doc = parser.parseFromString(normalizedSvg, 'image/svg+xml');
   const parseErr = doc.querySelector('parsererror');
   if (parseErr) {
     throw new Error('Invalid SVG XML');
@@ -49,6 +54,18 @@ function mountHiddenSvg(svgText: string): {
   const svgEl = doc.querySelector('svg');
   if (!svgEl) {
     throw new Error('No <svg> root element found');
+  }
+
+  // Strip executable content before mounting into the live document
+  for (const el of Array.from(svgEl.querySelectorAll('script, foreignObject'))) {
+    el.remove();
+  }
+  for (const el of [svgEl, ...Array.from(svgEl.querySelectorAll('*'))]) {
+    for (const attr of Array.from(el.attributes)) {
+      if (attr.name.toLowerCase().startsWith('on')) {
+        el.removeAttribute(attr.name);
+      }
+    }
   }
 
   const container = document.createElement('div');
@@ -130,16 +147,26 @@ export function importSVGPathAsTarget(
       throw new Error(`SVG path index ${pathIndex} not found`);
     }
 
+    if (typeof pathEl.getTotalLength !== 'function') {
+      throw new Error('SVG path element is invalid or missing SVG namespace');
+    }
+
     const totalLen = pathEl.getTotalLength();
     if (!Number.isFinite(totalLen) || totalLen <= 1e-6) {
       throw new Error('Selected SVG path has zero length');
     }
 
     // Transform from path local coords into root <svg> user space
-    const rootCtm = svg.getCTM();
-    const pathCtm = pathEl.getCTM();
-    const relMatrix =
-      rootCtm && pathCtm ? rootCtm.inverse().multiply(pathCtm) : null;
+    const rootCtm = typeof svg.getCTM === 'function' ? svg.getCTM() : null;
+    const pathCtm = typeof pathEl.getCTM === 'function' ? pathEl.getCTM() : null;
+    let relMatrix: DOMMatrix | null = null;
+    if (rootCtm && pathCtm) {
+      try {
+        relMatrix = rootCtm.inverse().multiply(pathCtm);
+      } catch {
+        relMatrix = null;
+      }
+    }
 
     const rawPts: Vec2[] = [];
     for (let i = 0; i <= samples; i++) {

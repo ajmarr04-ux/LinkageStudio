@@ -634,7 +634,7 @@ export function analyzeMechanism(
     const minVal = valid ? dyadMinMu[dIdx]! : NaN;
     const maxVal = valid ? dyadMaxMu[dIdx]! : NaN;
     const effMin = valid ? Math.min(minVal, Math.PI - maxVal) : 0;
-    const warn = valid ? effMin < thresholdRad : true;
+    const warn = valid ? effMin < thresholdRad : assembledCount === 0;
     if (warn) anyWarning = true;
     if (valid && minVal < overallMin) {
       overallMin = minVal;

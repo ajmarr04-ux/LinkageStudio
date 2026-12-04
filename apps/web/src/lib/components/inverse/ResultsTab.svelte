@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { radToDeg, sweepMechanism, type MechanismType } from '@linkage-studio/core';
+  import { getCatalogueEntry, radToDeg, sweepMechanism, type MechanismType } from '@linkage-studio/core';
   import type { SynthesisCandidate } from '@linkage-studio/synth';
   import { inverse } from '../../state/inverse.svelte.js';
   import { studio } from '../../state/studio.svelte.js';
@@ -24,7 +24,8 @@
   function mechLabel(type: MechanismType): string {
     if (type === 'fourbar') return '4-Bar';
     if (type === 'watt2') return 'Watt II';
-    return 'Stephenson III';
+    if (type === 'stephenson3') return 'Stephenson III';
+    return getCatalogueEntry(type)?.shortName ?? type;
   }
 
   function toggleCognates(id: string) {
@@ -168,9 +169,17 @@
               </div>
 
               <div class="metrics">
-                <span>RMS: <strong>{cand.rmsMm.toFixed(2)} mm</strong> ({cand.rmsPercent.toFixed(2)}%)</span>
-                <span>Max: {cand.maxMm.toFixed(2)} mm</span>
-                <span>Min μ: {cand.minTransmissionAngleDeg.toFixed(1)}°</span>
+                {#if Number.isFinite(cand.rmsMm) && cand.rmsMm < 1e5}
+                  <span>RMS: <strong>{cand.rmsMm.toFixed(2)} mm</strong> ({cand.rmsPercent.toFixed(2)}%)</span>
+                {:else}
+                  <span>RMS: <strong>—</strong></span>
+                {/if}
+                {#if Number.isFinite(cand.maxMm) && cand.maxMm < 1e5}
+                  <span>Max: {cand.maxMm.toFixed(2)} mm</span>
+                {:else}
+                  <span>Max: —</span>
+                {/if}
+                <span>Min μ: {Number.isFinite(cand.minTransmissionAngleDeg) ? `${cand.minTransmissionAngleDeg.toFixed(1)}°` : '—'}</span>
                 <span>Box: {cand.footprint.width.toFixed(0)}×{cand.footprint.height.toFixed(0)} mm</span>
                 {#if cand.timingMaxMm !== undefined}
                   <span>Timing: {cand.timingMaxMm.toFixed(2)} mm (θ₀={radToDeg(cand.theta0Rad).toFixed(1)}°)</span>

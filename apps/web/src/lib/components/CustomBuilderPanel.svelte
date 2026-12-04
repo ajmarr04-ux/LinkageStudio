@@ -184,6 +184,30 @@
         message: `Too many links (${g.links.length}). Custom builder supports up to 8 links.`,
       };
     }
+    for (const l of links) {
+      if (!Number.isFinite(l.length) || l.length <= 1e-6) {
+        return {
+          valid: false,
+          dof: 0,
+          solveClass: null as string | null,
+          message: `Link ${l.id} (${l.j1}–${l.j2}) must have a positive length (> 0 mm).`,
+        };
+      }
+    }
+    for (let i = 0; i < joints.length; i++) {
+      for (let k = i + 1; k < joints.length; k++) {
+        const ji = joints[i]!;
+        const jk = joints[k]!;
+        if (Math.hypot(ji.x - jk.x, ji.y - jk.y) < 1e-3) {
+          return {
+            valid: false,
+            dof: 0,
+            solveClass: null as string | null,
+            message: `Joints ${ji.id} and ${jk.id} have identical coordinates (${ji.x}, ${ji.y}).`,
+          };
+        }
+      }
+    }
     const mob = validateMobility(g);
     if (!mob.valid) {
       return {

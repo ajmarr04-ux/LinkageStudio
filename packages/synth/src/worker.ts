@@ -26,6 +26,7 @@ import { buildRefinementSeeds, preprocessTargetForSynthesis } from './pipeline.j
 import { finalizeCandidate, rankAndDedupeRaw, type RawCandidate } from './rank.js';
 import {
   estimateSynthesisDurationMs,
+  isIterativeMechanismType,
   type EffortPreset,
   type SynthesisCandidate,
   type SynthesisConstraints,
@@ -101,6 +102,7 @@ export type WorkerInMessage =
       rpm?: number;
       physical?: SessionPhysical | null;
       rawList: Array<{ x: number[]; branches: Branch[] }>;
+      maxIterations?: number;
     }
   | {
       type: 'refine-current';
@@ -509,14 +511,21 @@ function handlePolishBatch(msg: Extract<WorkerInMessage, { type: 'polish-batch' 
     msg.physical,
   );
 
+  const maxIter = msg.maxIterations ?? (isIterativeMechanismType(mechType) ? 10 : 28);
   const polished: RawCandidate[] = [];
   for (const item of msg.rawList) {
     const vec = Float64Array.from(item.x);
-    polished.push(
-      polishMechanismLM(vec, item.branches, bounds, evaluator, {
-        maxIterations: 28,
-      }),
-    );
+    if (maxIter <= 0 || cancelledRunId === msg.runId) {
+      const f = createEmptyFitness();
+      evaluator.evaluate(vec, item.branches, f);
+      polished.push({ vector: vec, branches: [...item.branches], fitness: f });
+    } else {
+      polished.push(
+        polishMechanismLM(vec, item.branches, bounds, evaluator, {
+          maxIterations: maxIter,
+        }),
+      );
+    }
   }
 
   const ranked = rankAndDedupeRaw(polished, resampled.diagonal, 10, 0.02);
@@ -604,7 +613,7 @@ function runRefineCurrentAsync(
       runId: msg.runId,
       progress: {
         stage: 'polish',
-        stageDetail: 'LM local polish on refined designs…',
+        stageDetail: cancelled ? 'Finalizing partial refined designs…' : 'LM local polish on refined designs…',
         progress: 0.9,
         elapsedMs: performance.now() - startTime,
         evaluations: evaluator.evaluations,
@@ -624,14 +633,18 @@ function runRefineCurrentAsync(
       copyFitness(ind.fitness, f);
       rawPool.push({ vector: new Float64Array(ind.x), branches: [...ind.branches], fitness: f });
     }
-    const prePolish = rankAndDedupeRaw(rawPool, resampled.diagonal, 6, 0.015);
+    const prePolish = rankAndDedupeRaw(rawPool, resampled.diagonal, cancelled ? 3 : 6, 0.015);
     const polishedRaw: RawCandidate[] = [];
     for (const cand of prePolish) {
-      polishedRaw.push(
-        polishMechanismLM(cand.vector, cand.branches, bounds, evaluator, {
-          maxIterations: cancelled ? 12 : 35,
-        }),
-      );
+      if (cancelled) {
+        polishedRaw.push(cand);
+      } else {
+        polishedRaw.push(
+          polishMechanismLM(cand.vector, cand.branches, bounds, evaluator, {
+            maxIterations: isIterativeMechanismType(mechType) ? 12 : 35,
+          }),
+        );
+      }
     }
 
     const finalRaw = rankAndDedupeRaw(polishedRaw, resampled.diagonal, 6, 0.015);
